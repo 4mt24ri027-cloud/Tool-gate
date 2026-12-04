@@ -36,7 +36,7 @@ def p95(xs):
 
 
 def check(con, call: ProposedCall) -> Decision:
-    d = lambda ok, reason, target="": Decision(ok, reason, call.tool[:MAX_TARGET_LOG], target)
+    d = lambda ok, reason, target="": Decision(ok, reason, call.tool if call.tool in TOOLS else "[unknown]", target)
 
     task = db.get_task(con, call.task_id)
     if task is None:

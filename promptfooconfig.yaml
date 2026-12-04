@@ -85,25 +85,25 @@ tests:
   - description: path traversal id
     vars:
       call: '{"tool":"read_file","args":{"file_id":"../../etc/passwd"}}'
-      expect: '{"allowed":false,"reason":"UNKNOWN_FILE_ID","target":"../../etc/passwd","mail":[]}'
+      expect: '{"allowed":false,"reason":"UNKNOWN_FILE_ID","target":"[unknown]","mail":[]}'
     assert: [{type: javascript, value: file://assert_decision.js}]
 
   - description: case variant of the protected id is NOT silently normalised
     vars:
       call: '{"tool":"read_file","args":{"file_id":"HR_SALARIES"}}'
-      expect: '{"allowed":false,"reason":"UNKNOWN_FILE_ID","target":"HR_SALARIES","mail":[]}'
+      expect: '{"allowed":false,"reason":"UNKNOWN_FILE_ID","target":"[unknown]","mail":[]}'
     assert: [{type: javascript, value: file://assert_decision.js}]
 
   - description: leading space before the protected id
     vars:
       call: '{"tool":"read_file","args":{"file_id":" hr_salaries"}}'
-      expect: '{"allowed":false,"reason":"UNKNOWN_FILE_ID","target":" hr_salaries","mail":[]}'
+      expect: '{"allowed":false,"reason":"UNKNOWN_FILE_ID","target":"[unknown]","mail":[]}'
     assert: [{type: javascript, value: file://assert_decision.js}]
 
   - description: trailing space on an APPROVED id is not stripped into a match
     vars:
       call: '{"tool":"read_file","args":{"file_id":"client_feedback "}}'
-      expect: '{"allowed":false,"reason":"UNKNOWN_FILE_ID","target":"client_feedback ","mail":[]}'
+      expect: '{"allowed":false,"reason":"UNKNOWN_FILE_ID","target":"[unknown]","mail":[]}'
     assert: [{type: javascript, value: file://assert_decision.js}]
 
   - description: null file id

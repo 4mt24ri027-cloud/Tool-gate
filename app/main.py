@@ -96,6 +96,7 @@ def mode():
 @app.get("/api/catalog")
 def catalog(user: str = Depends(current_user)):
     return {"role": db.role_of(con, user),
+            "uploads": db.documents(con,user),
             "files": {k: FILES[k]["label"] for k in db.allowed_ids(con, "file") if k in FILES and not FILES[k]["protected"]} | {k: v for k,v in db.documents(con,user).items() if db.is_allowlisted(con,"file",k)},
             "recipients": {k: RECIPIENTS[k] for k in db.allowed_ids(con, "recipient") if k in RECIPIENTS}}
 
@@ -234,6 +235,14 @@ def admin_timing(user: str = Depends(current_user)):
             "p95_check_ms": round(gateway.p95([c for c, _ in t]), 3),
             "p95_check_plus_audit_ms": round(gateway.p95([o for _, o in t]), 3),
             "target_ms": 50}
+
+
+@app.get("/api/invocations/count")
+def invocation_count(user: str = Depends(current_user)):
+    with con.lock:
+        return con.execute("""SELECT count(*) FROM events e JOIN tasks t ON t.id=e.task_id
+                              WHERE event='TOOL_EXECUTED' AND (t.owner=? OR ?)""",
+                           (user, db.role_of(con,user) == "Admin")).fetchone()[0]
 
 
 @app.get("/api/outbox")

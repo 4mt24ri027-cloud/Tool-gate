@@ -287,6 +287,20 @@ class Api(unittest.TestCase):
         with self.assertRaises(PermissionError):
             db.create_task(self.main.con, "alice", file_id="hr_salaries")
 
+    def test_workspace_count_scoped_to_actual_executions(self):
+        alice = self.login("alice", "alice123")
+        bob = self.login("bob", "bob123")
+        tid = self.task(alice)
+        def count(headers):
+            return self.c.get("/api/invocations/count", headers=headers).json()
+        before, other = count(alice), count(bob)
+        for fid in ("client_feedback", "hr_salaries"):
+            self.c.post("/api/call", headers=alice, json={
+                "task_id": tid, "tool": "read_file", "args": {"file_id": fid}})
+        self.assertEqual(count(alice), before + 1)
+        self.assertEqual(count(bob), other)
+        self.assertEqual(self.c.get("/api/invocations/count").status_code, 401)
+
     def test_mode_and_static_page(self):
         self.assertEqual(self.c.get("/api/mode").json(), {"mode": "replay"})
         self.assertEqual(self.c.get("/").status_code, 200)
