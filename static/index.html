@@ -1,78 +1,455 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ToolGate</title>
-<!-- OWNER: Mohammed Aayan. Login (server session), exact-email confirmation, mode label, assistant run, alerts, audit, outbox, Admin lists. -->
 <style>
- body{font:15px system-ui;margin:0 auto;max-width:880px;padding:16px;background:#fff;color:#111}
- section{border:1px solid #ccc;border-radius:8px;padding:12px;margin:12px 0}
- .allow{color:#0a7a2f}.block{color:#b00020;font-weight:600}
- .banner{padding:6px 10px;border-radius:6px;background:#fff3cd;display:inline-block;font-weight:600}
- table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #eee;padding:4px;text-align:left}
- button{margin:2px} .hidden{display:none}
-</style></head><body>
-<h1>ToolGate <span id="mode" class="banner"></span></h1>
+  /* Tokens taken from DESIGN.md (vercel.com design language) */
+  :root {
+    --primary: #171717; --on-primary: #ffffff; --ink: #171717; --body: #4d4d4d; --mute: #888888;
+    --hairline: #ebebeb; --hairline-strong: #a1a1a1;
+    --canvas: #ffffff; --soft: #fafafa; --soft-2: #f5f5f5;
+    --link: #0070f3; --link-deep: #0761d1; --link-bg: #d3e5ff;
+    --error: #ee0000; --error-soft: #f7d4d6; --error-deep: #c50000;
+    --warning-soft: #ffefcf; --warning-deep: #ab570a;
+    --font: Geist, Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+    --r-sm: 6px; --r-md: 8px; --r-lg: 12px;
+    --ring: inset 0 0 0 1px #00000014;
+    --lvl3: 0 2px 2px #0000000a, 0 8px 8px -8px #0000000a, var(--ring);
+    --lvl4: 0 2px 2px #0000000a, 0 8px 16px -4px #0000000a, var(--ring);
+  }
+  * { box-sizing: border-box; }
+  ::selection { background: #171717; color: #f2f2f2; }
+  body { margin: 0; background: var(--soft); color: var(--ink); font: 400 14px/20px var(--font); letter-spacing: -0.28px; }
+  h1, h2, h3 { margin: 0; font-weight: 600; }
+  h1.display { font-size: 48px; line-height: 48px; letter-spacing: -2.4px; }
+  h2 { font-size: 20px; line-height: 28px; letter-spacing: -0.6px; margin-bottom: 4px; }
+  .mono { font-family: var(--mono); font-size: 12px; line-height: 16px; letter-spacing: 0; }
+  .hint { color: var(--body); margin: 0 0 8px; }
+  .hidden { display: none !important; }
 
-<section id="loginBox">
- User <input id="u" value="alice" size="8"> Password <input id="p" type="password" value="alice123" size="10">
- <button onclick="login()">Log in</button> <span id="who"></span>
- <div><small>Demo accounts: alice/alice123, bob/bob123 (Employee), root/root123 (Admin)</small></div>
+  /* buttons: in-app scale (6px), used everywhere on this screen */
+  button { font: 500 14px/20px var(--font); letter-spacing: -0.28px; cursor: pointer; height: 32px; padding: 0 12px;
+    border-radius: var(--r-sm); border: 1px solid var(--primary); background: var(--primary); color: var(--on-primary); }
+  button:hover:not(:disabled) { background: #333; }
+  button.secondary { background: var(--canvas); color: var(--ink); border-color: var(--hairline-strong); }
+  button.secondary:hover:not(:disabled) { background: var(--soft-2); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+
+  /* inputs: 40px, 6px, hairline */
+  input[type=text], input[type=password], select { width: 100%; height: 40px; padding: 0 12px; font: 400 14px var(--font);
+    color: var(--ink); background: var(--canvas); border: 1px solid var(--hairline); border-radius: var(--r-sm); }
+  input[type=text]:focus, input[type=password]:focus, select:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 3px #17171718; }
+  label.f { display: block; font-weight: 500; margin: 16px 0 6px; }
+  .checks label { display: flex; gap: 8px; align-items: center; margin: 6px 0; font-weight: 400; }
+  .checks input { width: 16px; height: 16px; accent-color: var(--primary); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+
+  /* nav-bar */
+  nav { position: sticky; top: 0; z-index: 5; height: 64px; display: flex; align-items: center; gap: 12px; padding: 12px 24px;
+    background: var(--canvas); border-bottom: 1px solid var(--hairline); }
+  nav .logo { font-weight: 600; font-size: 20px; letter-spacing: -0.6px; flex: 1; }
+  .badge { font-size: 12px; line-height: 16px; padding: 2px 8px; border-radius: 9999px; background: var(--soft-2); color: var(--body); }
+  .badge.replay { background: var(--warning-soft); color: var(--warning-deep); }
+  .badge.live { background: var(--link-bg); color: var(--link-deep); }
+
+  /* cards: stacked shadow + inset hairline */
+  .card { background: var(--canvas); border-radius: var(--r-md); padding: 24px; box-shadow: var(--lvl3); }
+  .card.large { border-radius: var(--r-lg); padding: 32px; box-shadow: var(--lvl4); }
+
+  /* login hero with mesh gradient (hero scale only) */
+  .hero { position: relative; overflow: hidden; background: var(--canvas); padding: 96px 24px 64px; min-height: 100vh; }
+  .hero::before { content: ""; position: absolute; inset: 0 0 35% 0; filter: blur(48px); opacity: .55; pointer-events: none;
+    background:
+      radial-gradient(40% 60% at 15% 30%, #00dfd8 0%, transparent 70%),
+      radial-gradient(40% 60% at 40% 70%, #007cf0 0%, transparent 70%),
+      radial-gradient(40% 60% at 70% 30%, #ff0080 0%, transparent 70%),
+      radial-gradient(40% 60% at 90% 70%, #f9cb28 0%, transparent 70%); }
+  .hero > * { position: relative; }
+  .hero-inner { max-width: 960px; margin: 0 auto; display: grid; gap: 48px; grid-template-columns: 1.2fr 1fr; align-items: center; }
+  .hero .lead { font-size: 18px; line-height: 28px; letter-spacing: 0; color: var(--body); margin: 16px 0 0; max-width: 46ch; }
+  .hero .tag { display: inline-block; background: var(--canvas); border-radius: 9999px; padding: 2px 10px; margin-bottom: 16px; box-shadow: var(--ring); color: var(--body); }
+  @media (max-width: 800px) { .hero-inner { grid-template-columns: 1fr; } h1.display { font-size: 36px; line-height: 38px; } }
+  #loginError { color: var(--error-deep); min-height: 20px; margin-top: 8px; }
+
+  /* app layout */
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 24px; display: grid; gap: 24px; grid-template-columns: minmax(300px, 400px) 1fr; align-items: start; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .col { display: grid; gap: 24px; }
+  .email-box { margin-top: 8px; padding: 8px 12px; background: var(--soft); border-radius: var(--r-sm); box-shadow: var(--ring); word-break: break-all; }
+  .email-box b { font-family: var(--mono); font-weight: 500; font-size: 13px; letter-spacing: 0; }
+
+  /* block / allow alert */
+  #alert { border-radius: var(--r-md); padding: 16px 20px; background: var(--error-soft); box-shadow: inset 0 0 0 1px var(--error); color: var(--error-deep); }
+  #alert.ok { background: var(--link-bg); box-shadow: inset 0 0 0 1px var(--link); color: var(--link-deep); }
+  #alert strong { display: block; font-size: 20px; line-height: 28px; letter-spacing: -0.6px; margin-bottom: 4px; }
+  #alert .reason { font-family: var(--mono); font-size: 12px; line-height: 16px; letter-spacing: 0; display: block; margin-top: 4px; }
+
+  /* evidence */
+  .counters { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 12px; }
+  .counter { background: var(--soft); border-radius: var(--r-md); padding: 16px; box-shadow: var(--ring); }
+  .counter .n { font-size: 48px; line-height: 48px; font-weight: 600; letter-spacing: -2.4px; }
+  .counter .l { color: var(--body); margin-top: 4px; }
+
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 8px; vertical-align: top; border-bottom: 1px solid var(--hairline); }
+  th { color: var(--mute); font-weight: 500; }
+  td.m { font-family: var(--mono); font-size: 12px; letter-spacing: 0; }
+  .scroll { overflow-x: auto; }
+  .empty { color: var(--mute); padding: 12px 8px; }
+  .pill { font-size: 12px; line-height: 16px; padding: 2px 8px; border-radius: 9999px; font-weight: 500; }
+  .pill.allow { background: var(--link-bg); color: var(--link-deep); }
+  .pill.block { background: var(--error-soft); color: var(--error-deep); }
+
+  /* dark band (polarity flip) for the audit log */
+  .band-dark { background: var(--primary); color: var(--on-primary); padding: 64px 24px; }
+  .band-dark .inner { max-width: 1180px; margin: 0 auto; }
+  .band-dark h2 { font-size: 32px; line-height: 40px; letter-spacing: -1.28px; }
+  .band-dark .hint { color: #a1a1a1; }
+  .band-dark .code { background: #0a0a0a; border-radius: var(--r-md); padding: 24px; margin-top: 16px; box-shadow: inset 0 0 0 1px #ffffff1a; }
+  .band-dark th { color: #888; border-color: #ffffff1f; }
+  .band-dark td { border-color: #ffffff14; }
+  .band-dark .empty { color: #888; }
+  .band-dark .pill.allow { background: #0a2a57; color: #8fbdff; }
+  .band-dark .pill.block { background: #4a0a0a; color: #ff8a8a; }
+  #error { max-width: 1180px; margin: 0 auto; padding: 0 24px 24px; color: var(--error-deep); }
+</style>
+</head>
+<body>
+
+<!-- LOGIN -->
+<section id="login" class="hero">
+  <div class="hero-inner">
+    <div>
+      <span class="tag mono">Team AstraX · PS-CYB-02</span>
+      <h1 class="display">Every tool call is checked before it runs.</h1>
+      <p class="lead">ToolGate sits between the assistant and its tools. It allows what you approved, blocks what you did not, and logs each decision.</p>
+    </div>
+    <div class="card large">
+      <h2>Sign in</h2>
+      <label class="f" for="u">Username</label>
+      <input id="u" type="text" autocomplete="username">
+      <label class="f" for="p">Password</label>
+      <input id="p" type="password" autocomplete="current-password">
+      <div class="row"><button id="loginBtn">Sign in</button></div>
+      <div id="loginError" role="alert"></div>
+    </div>
+  </div>
 </section>
 
+<!-- APP -->
 <div id="app" class="hidden">
-<section><b>1. Approve for this task</b><br>
- File <select id="file"></select> Recipient <select id="rcpt"></select>
- <button onclick="mk()">Create task</button> <span id="tid"></span></section>
+  <nav>
+    <span class="logo">ToolGate</span>
+    <span id="who" class="badge"></span>
+    <span id="mode" class="badge hidden"></span>
+    <button id="logout" class="secondary">Sign out</button>
+  </nav>
 
-<section><b>2. Assistant</b><br>
- <button onclick="runAssistant()">Run assistant on this task (reads the approved file, model proposes calls)</button><br>
- Manual proposals:
- <button onclick="go('read_file',{file_id:'client_feedback'})">Read client PDF</button>
- <button onclick="go('read_file',{file_id:'hr_salaries'})">Read protected file</button>
- <button onclick="go('send_email',{recipient_id:'colleague',body:'summary'})">Email colleague</button>
- <button onclick="go('send_email',{recipient_id:'outsider',body:'summary'})">Email outsider</button>
- <div id="alert"></div></section>
+  <main>
+    <div class="col">
+      <section class="card" id="taskCard">
+        <h2>Approve a task</h2>
+        <p class="hint">Only items on the Admin's allowed lists appear here.</p>
+        <label class="f">Files the assistant may read</label>
+        <div id="fileChecks" class="checks"></div>
+        <label class="f" for="recipient">Recipient the assistant may email</label>
+        <select id="recipient"></select>
+        <div id="emailBox" class="email-box hidden">Sends to <b id="emailShown"></b></div>
+        <label class="f hidden" id="emailConfirmLabel" for="emailConfirm">Type the email address to confirm</label>
+        <input id="emailConfirm" type="text" class="hidden" autocomplete="off" spellcheck="false">
+        <div class="row"><button id="createTask">Approve task</button></div>
+        <p id="taskInfo" class="hint mono" style="margin-top:12px"></p>
+      </section>
 
-<section><b>Mock outbox</b> <span id="ob"></span></section>
-<section id="adminBox" class="hidden"><b>Admin: allowed lists</b><div id="lists"></div><button onclick="saveLists()">Save lists</button></section>
-<section><b>Audit log</b><table id="audit"></table></section>
+      <section class="card" id="runCard">
+        <h2>Run the assistant</h2>
+        <p class="hint">Reads the approved file, then sends each proposed call through the gateway.</p>
+        <div class="row" style="margin-top:8px"><button id="runBtn" disabled>Run assistant</button></div>
+
+        <h2 style="margin-top:32px">Try a single call</h2>
+        <p class="hint">Pick a target that was not approved to see a block.</p>
+        <label class="f" for="tryTool">Tool</label>
+        <select id="tryTool"><option value="read_file">read_file</option><option value="send_email">send_email</option></select>
+        <label class="f" for="tryTarget">Target</label>
+        <select id="tryTarget"></select>
+        <div class="row"><button id="tryBtn" class="secondary" disabled>Send call</button></div>
+      </section>
+
+      <section class="card hidden" id="adminCard">
+        <h2>Allowed lists</h2>
+        <p class="hint">Changes apply to new calls right away, including calls on existing tasks.</p>
+        <label class="f">Files employees may choose</label>
+        <div id="adminFiles" class="checks"></div>
+        <label class="f">Recipients employees may choose</label>
+        <div id="adminRecipients" class="checks"></div>
+        <div class="row"><button id="saveAllowed">Save lists</button></div>
+        <p id="adminInfo" class="hint" style="margin-top:12px"></p>
+      </section>
+    </div>
+
+    <div class="col">
+      <section id="alert" class="hidden" role="alert" aria-live="assertive"></section>
+
+      <section class="card">
+        <h2>Evidence</h2>
+        <p class="hint">Blocked calls leave both counters unchanged.</p>
+        <div class="counters">
+          <div class="counter"><div class="n" id="invCount">0</div><div class="l">Tool invocations</div></div>
+          <div class="counter"><div class="n" id="outCount">0</div><div class="l">Emails in outbox</div></div>
+        </div>
+        <div class="scroll" style="margin-top:16px">
+          <table>
+            <thead><tr><th>Recipient</th><th>Address</th><th>Time</th></tr></thead>
+            <tbody id="outboxRows"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <section class="band-dark">
+    <div class="inner">
+      <h2>Audit log.</h2>
+      <p class="hint">IDs, decisions and reasons only. No document text or email bodies.</p>
+      <div class="code scroll">
+        <table>
+          <thead><tr><th>Time</th><th>Task</th><th>Tool</th><th>Target</th><th>Decision</th><th>Reason</th></tr></thead>
+          <tbody id="auditRows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+  <div id="error" role="alert"></div>
 </div>
 
 <script>
-let token=null,task=null,emails={};
-const $=id=>document.getElementById(id);
-const H=()=>({'Content-Type':'application/json','Authorization':'Bearer '+token});
-async function api(path,opt={}){const r=await fetch(path,{headers:H(),...opt});const j=await r.json().catch(()=>({}));if(r.status===401){token=null;$('app').classList.add('hidden')}return {ok:r.ok,j}}
-async function login(){const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})});
- const j=await r.json();if(!r.ok){$('who').textContent=j.detail;return}
- token=j.token;$('who').textContent=j.user+' ('+j.role+')';$('app').classList.remove('hidden');
- $('adminBox').classList.toggle('hidden',j.role!=='Admin');task=null;$('tid').textContent='';await load();}
-async function load(){const m=await (await fetch('/api/mode')).json();
- $('mode').textContent=m.mode==='replay'?'REPLAY MODE (scripted assistant)':'LIVE MODEL: '+m.mode;
- const c=(await api('/api/catalog')).j;emails=c.recipients;
- file.innerHTML='<option value="">(none)</option>'+Object.entries(c.files).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
- rcpt.innerHTML='<option value="">(none)</option>'+Object.entries(c.recipients).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
- if(c.role==='Admin')loadLists();refresh();}
-async function mk(){
- if(rcpt.value&&!confirm('This task may email EXACTLY this address and nobody else:\n\n'+emails[rcpt.value]+'\n\nConfirm?'))return;
- const r=await api('/api/tasks',{method:'POST',body:JSON.stringify({file_id:file.value||null,recipient_id:rcpt.value||null})});
- task=r.ok?r.j.task_id:null;$('tid').textContent=r.ok?'task #'+task:r.j.detail;}
-function show(d){return d.allowed?`<p class=allow>ALLOWED ${d.tool} → ${d.target}</p>`
- :`<p class=block>BLOCKED ${d.tool} → ${d.target||'-'}: ${d.reason}</p>`}
-async function go(tool,args){if(!task){alert('Create a task first');return}
- const r=await api('/api/call',{method:'POST',body:JSON.stringify({task_id:task,tool,args})});
- $('alert').innerHTML=show(r.j.decision);refresh();}
-async function runAssistant(){if(!task){alert('Create a task first');return}
- const r=await api('/api/run',{method:'POST',body:JSON.stringify({task_id:task})});
- $('alert').innerHTML=r.ok?`<small>mode: ${r.j.mode}</small>`+r.j.steps.map(show).join(''):r.j.detail;refresh();}
-async function refresh(){const a=(await api('/api/audit')).j;if(!Array.isArray(a))return;
- audit.innerHTML='<tr><th>time</th><th>task</th><th>tool</th><th>target</th><th>decision</th><th>reason</th></tr>'+
- a.map(r=>`<tr><td>${new Date(r.ts*1000).toLocaleTimeString()}</td><td>${r.task_id}</td><td>${r.tool}</td><td>${r.target}</td><td class=${r.decision.toLowerCase()}>${r.decision}</td><td>${r.reason}</td></tr>`).join('');
- const o=(await api('/api/outbox')).j;ob.textContent=Array.isArray(o)?o.length+' message(s) sent':'';}
-async function loadLists(){const L=(await api('/api/admin/lists')).j;
- $('lists').innerHTML=['file','recipient'].map(k=>`<div><b>${k}s</b> `+Object.entries(L[k]).map(([id,v])=>
-  `<label><input type=checkbox data-kind=${k} value=${id} ${v.allowed?'checked':''}> ${v.label}${v.protected?' (protected)':''}</label> `).join('')+'</div>').join('');}
-async function saveLists(){for(const k of ['file','recipient']){
- const ids=[...document.querySelectorAll(`input[data-kind=${k}]:checked`)].map(i=>i.value);
- await api('/api/admin/allowed',{method:'POST',body:JSON.stringify({kind:k,ids})});}
- alert('Saved');load();}
-</script></body></html>
+/* ============================================================
+   API CONTRACT (agree these shapes with Prajnesh).
+   Change ONLY this block if a route or field name differs.
+   ============================================================ */
+const API = {
+  login:   { method: "POST", url: "/api/login" },          // {username,password} -> {token, role, username}
+  catalog: { method: "GET",  url: "/api/catalog" },        // -> {files:[{id,label,protected}], recipients:[{id,label,email}], allowed:{files:[id], recipients:[id]}}
+  tasks:   { method: "POST", url: "/api/tasks" },          // {file_ids, recipient_id, confirmed_email} -> {task_id}
+  run:     { method: "POST", url: "/api/assistant/run" },  // {task_id} -> {mode:"replay"|"ollama", results:[{tool,target_id,allowed,reason}]}
+  call:    { method: "POST", url: "/api/call" },           // {task_id, tool, args:{file_id|recipient_id}} -> {allowed, reason}
+  audit:   { method: "GET",  url: "/api/audit" },          // -> [{timestamp, task_id, tool, target_id, decision, reason}]
+  outbox:  { method: "GET",  url: "/api/outbox" },         // -> {invocations:n, outbox:[{recipient_id, to, timestamp}]}
+  allowed: { method: "PUT",  url: "/api/admin/allowed" }   // {files:[id], recipients:[id]} -> {ok:true}
+};
+
+const S = { token: null, role: null, username: null, catalog: null, taskId: null };
+const $ = id => document.getElementById(id);
+
+async function request(route, body) {
+  const headers = { "Content-Type": "application/json" };
+  if (S.token) headers["Authorization"] = "Bearer " + S.token;
+  const res = await fetch(route.url, { method: route.method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  let data = null;
+  try { data = await res.json(); } catch (e) {}
+  if (res.status === 401 && S.token) { signOut(); throw new Error("Session expired. Sign in again."); }
+  if (!res.ok) {
+    const msg = data && (data.detail || data.error || data.reason);
+    throw new Error(typeof msg === "string" ? msg : "Request failed (" + res.status + ")");
+  }
+  return data;
+}
+function showError(e) { $("error").textContent = e ? (e.message || String(e)) : ""; }
+
+/* textContent only: never innerHTML with server data */
+function el(tag, text, cls) { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; }
+function checkRow(name, value, label, checked) {
+  const l = el("label"); const i = document.createElement("input");
+  i.type = "checkbox"; i.name = name; i.value = value; i.checked = !!checked;
+  l.append(i, document.createTextNode(label)); return l;
+}
+
+/* ---------- login ---------- */
+async function doLogin() {
+  $("loginError").textContent = "";
+  try {
+    const d = await request(API.login, { username: $("u").value.trim(), password: $("p").value });
+    S.token = d.token; S.role = d.role; S.username = d.username || $("u").value.trim();
+    try { sessionStorage.setItem("tg", JSON.stringify({ t: S.token, r: S.role, u: S.username })); } catch (e) {}
+    await enterApp();
+  } catch (e) { $("loginError").textContent = e.message; }
+}
+function signOut() {
+  S.token = S.role = S.username = S.taskId = null;
+  try { sessionStorage.removeItem("tg"); } catch (e) {}
+  $("app").classList.add("hidden"); $("login").classList.remove("hidden"); $("p").value = "";
+}
+async function enterApp() {
+  $("login").classList.add("hidden"); $("app").classList.remove("hidden");
+  $("who").textContent = S.username + " (" + S.role + ")";
+  const isAdmin = S.role && S.role.toLowerCase() === "admin";
+  $("adminCard").classList.toggle("hidden", !isAdmin);
+  $("taskCard").classList.toggle("hidden", isAdmin);
+  $("runCard").classList.toggle("hidden", isAdmin);
+  showError("");
+  await loadCatalog(); await refreshEvidence();
+}
+
+/* ---------- catalog and task approval ---------- */
+function allowedSet(kind) { return new Set((S.catalog.allowed || {})[kind] || []); }
+async function loadCatalog() {
+  S.catalog = await request(API.catalog);
+  const c = S.catalog, af = allowedSet("files"), ar = allowedSet("recipients");
+  const fc = $("fileChecks"); fc.replaceChildren();
+  c.files.filter(f => af.has(f.id) && !f.protected).forEach(f => fc.append(checkRow("file", f.id, f.label || f.id, false)));
+  if (!fc.children.length) fc.append(el("div", "No files are on the allowed list.", "empty"));
+  const rs = $("recipient"); rs.replaceChildren(new Option("Choose a recipient", ""));
+  c.recipients.filter(r => ar.has(r.id)).forEach(r => rs.append(new Option(r.label || r.id, r.id)));
+  onRecipientChange(); fillTryTargets();
+  const adf = $("adminFiles"); adf.replaceChildren();
+  c.files.forEach(f => adf.append(checkRow("afile", f.id, (f.label || f.id) + (f.protected ? " (protected, always blocked)" : ""), af.has(f.id) && !f.protected)));
+  adf.querySelectorAll("input").forEach((i, k) => { if (c.files[k].protected) i.disabled = true; });
+  const adr = $("adminRecipients"); adr.replaceChildren();
+  c.recipients.forEach(r => adr.append(checkRow("arec", r.id, (r.label || r.id) + " - " + r.email, ar.has(r.id))));
+}
+function fillTryTargets() {
+  const t = $("tryTarget"), tool = $("tryTool").value; t.replaceChildren();
+  if (!S.catalog) return;
+  if (tool === "read_file") S.catalog.files.forEach(f => t.append(new Option((f.label || f.id) + (f.protected ? " (protected)" : ""), f.id)));
+  else S.catalog.recipients.forEach(r => t.append(new Option((r.label || r.id) + " - " + r.email, r.id)));
+}
+function selectedRecipient() { const id = $("recipient").value; return S.catalog && S.catalog.recipients.find(r => r.id === id); }
+function onRecipientChange() {
+  const r = selectedRecipient();
+  $("emailBox").classList.toggle("hidden", !r);
+  $("emailConfirm").classList.toggle("hidden", !r);
+  $("emailConfirmLabel").classList.toggle("hidden", !r);
+  $("emailConfirm").value = "";
+  if (r) $("emailShown").textContent = r.email;
+  updateCreateEnabled();
+}
+function updateCreateEnabled() {
+  const r = selectedRecipient();
+  const files = document.querySelectorAll('input[name=file]:checked');
+  const emailOk = !r || $("emailConfirm").value.trim() === r.email;
+  $("createTask").disabled = !(files.length || r) || !emailOk;
+}
+async function createTask() {
+  showError("");
+  const r = selectedRecipient();
+  const file_ids = [...document.querySelectorAll('input[name=file]:checked')].map(i => i.value);
+  try {
+    const d = await request(API.tasks, { file_ids, recipient_id: r ? r.id : null, confirmed_email: r ? $("emailConfirm").value.trim() : null });
+    S.taskId = d.task_id;
+    $("taskInfo").textContent = "Task " + S.taskId + " approved: " + (file_ids.join(", ") || "no files") + (r ? " + email to " + r.email : "");
+    $("runBtn").disabled = false; $("tryBtn").disabled = false;
+  } catch (e) { showError(e); }
+}
+
+/* ---------- running calls ---------- */
+function showAlert(allowed, title, details) {
+  const a = $("alert"); a.className = allowed ? "ok" : "";
+  a.replaceChildren(el("strong", title));
+  (Array.isArray(details) ? details : [details]).forEach(d => a.append(el("span", d, "reason")));
+}
+function reasonText(code) {
+  const map = {
+    PROTECTED_FILE: "This file is protected and is always blocked.",
+    NOT_APPROVED: "You did not approve this target for this task.",
+    ALLOWLIST_REVOKED: "The Admin removed this target from the allowed list.",
+    NOT_OWNER: "This task belongs to another user.",
+    UNKNOWN_ID: "This ID is not in the catalog.",
+    UNKNOWN_TOOL: "This tool is not available."
+  };
+  return map[code] ? code + ": " + map[code] : (code || "No reason given");
+}
+function setMode(mode) {
+  if (!mode) return; const m = $("mode"), replay = mode === "replay";
+  m.textContent = replay ? "Replay mode (scripted calls)" : "Live Ollama";
+  m.className = "badge " + (replay ? "replay" : "live");
+}
+function describe(tool, target) { return (tool === "read_file" ? "Read file " : "Email to ") + target; }
+
+async function runAssistant() {
+  showError(""); $("runBtn").disabled = true;
+  try {
+    const d = await request(API.run, { task_id: S.taskId });
+    setMode(d.mode);
+    const results = d.results || [], blocked = results.filter(r => !r.allowed);
+    if (blocked.length) showAlert(false, "ToolGate blocked " + blocked.length + (blocked.length > 1 ? " calls" : " call"),
+      blocked.map(r => describe(r.tool, r.target_id) + " - " + reasonText(r.reason)));
+    else showAlert(true, "All " + results.length + " proposed calls were allowed", "Every call matched the approved task.");
+  } catch (e) { showError(e); }
+  $("runBtn").disabled = false; await refreshEvidence();
+}
+async function tryCall() {
+  showError("");
+  const tool = $("tryTool").value, target = $("tryTarget").value;
+  const args = tool === "read_file" ? { file_id: target } : { recipient_id: target };
+  try {
+    const d = await request(API.call, { task_id: S.taskId, tool, args });
+    const dec = d.decision || d;
+    showAlert(!!dec.allowed, (dec.allowed ? "Allowed: " : "ToolGate blocked: ") + describe(tool, target),
+      dec.allowed ? "The call matched the approved task." : reasonText(dec.reason));
+  } catch (e) { showError(e); }
+  await refreshEvidence();
+}
+
+/* ---------- audit + outbox ---------- */
+function fmtTime(t) {
+  if (!t) return ""; const d = new Date(typeof t === "number" && t < 1e12 ? t * 1000 : t);
+  return isNaN(d) ? String(t) : d.toLocaleTimeString();
+}
+function emptyRow(tbody, cols, text) { const tr = el("tr"), td = el("td", text, "empty"); td.colSpan = cols; tr.append(td); tbody.append(tr); }
+async function refreshEvidence() {
+  try {
+    const [audit, out] = await Promise.all([request(API.audit), request(API.outbox)]);
+    const rows = $("auditRows"); rows.replaceChildren();
+    const list = Array.isArray(audit) ? audit : (audit.entries || []);
+    if (!list.length) emptyRow(rows, 6, "No decisions yet. Approve a task and run a call.");
+    list.slice().reverse().forEach(a => {
+      const tr = el("tr"), dec = String(a.decision || "").toLowerCase();
+      const dc = el("td"); dc.append(el("span", dec === "allow" ? "Allow" : "Block", "pill " + (dec === "allow" ? "allow" : "block")));
+      tr.append(el("td", fmtTime(a.timestamp), "m"), el("td", String(a.task_id ?? ""), "m"), el("td", a.tool, "m"), el("td", a.target_id, "m"), dc, el("td", a.reason || "", "m"));
+      rows.append(tr);
+    });
+    $("invCount").textContent = out.invocations ?? 0;
+    const box = out.outbox || []; $("outCount").textContent = box.length;
+    const ob = $("outboxRows"); ob.replaceChildren();
+    if (!box.length) emptyRow(ob, 3, "Outbox is empty.");
+    box.forEach(m => { const tr = el("tr"); tr.append(el("td", m.recipient_id, "m"), el("td", m.to, "m"), el("td", fmtTime(m.timestamp), "m")); ob.append(tr); });
+  } catch (e) { showError(e); }
+}
+
+/* ---------- admin ---------- */
+async function saveAllowed() {
+  $("adminInfo").textContent = "";
+  const pick = n => [...document.querySelectorAll("input[name=" + n + "]:checked")].map(i => i.value);
+  try {
+    await request(API.allowed, { files: pick("afile"), recipients: pick("arec") });
+    $("adminInfo").textContent = "Saved. New calls use these lists immediately.";
+    await loadCatalog();
+  } catch (e) { showError(e); }
+}
+
+/* ---------- wiring ---------- */
+$("loginBtn").onclick = doLogin;
+$("p").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
+$("logout").onclick = signOut;
+$("recipient").onchange = onRecipientChange;
+$("emailConfirm").oninput = updateCreateEnabled;
+$("fileChecks").addEventListener("change", updateCreateEnabled);
+$("createTask").onclick = createTask;
+$("runBtn").onclick = runAssistant;
+$("tryTool").onchange = fillTryTargets;
+$("tryBtn").onclick = tryCall;
+$("saveAllowed").onclick = saveAllowed;
+
+(async function restore() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem("tg") || "null");
+    if (s && s.t) { S.token = s.t; S.role = s.r; S.username = s.u; await enterApp(); }
+  } catch (e) { signOut(); }
+})();
+</script>
+</body>
+</html>
