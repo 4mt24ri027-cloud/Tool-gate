@@ -171,6 +171,16 @@ class Api(unittest.TestCase):
         self.assertEqual(self.c.get("/api/audit", headers={"Authorization": "Bearer forged"}).status_code, 401)
         self.assertEqual(self.c.post("/api/login", json={"username": "alice", "password": "nope"}).status_code, 401)
 
+    def test_public_signup_creates_only_employees(self):
+        account = {"username":"new_employee", "password":"synthetic-password"}
+        self.assertEqual(self.c.post("/api/register", json={**account, "role":"Admin"}).status_code, 422)
+        self.assertEqual(self.c.post("/api/register", json={**account, "password":"short"}).status_code, 422)
+        self.assertEqual(self.c.post("/api/register", json=account).status_code, 201)
+        self.assertEqual(self.c.post("/api/register", json={**account,"password":"another-password"}).status_code, 409)
+        headers = self.login("new_employee", account["password"])
+        self.assertEqual(self.c.get("/api/catalog", headers=headers).json()["role"], "Employee")
+        self.assertEqual(self.c.get("/api/admin/lists", headers=headers).status_code, 403)
+
     def test_four_demo_cases_over_http(self):
         h = self.login("alice", "alice123")
         tid = self.task(h)

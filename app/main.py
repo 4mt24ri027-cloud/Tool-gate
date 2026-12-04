@@ -296,10 +296,20 @@ def configure_tool(tool: str, enabled: bool, user: str = Depends(current_user)):
     return {"enabled":enabled}
 
 
-class NewUser(BaseModel):
+class Signup(BaseModel, extra="forbid"):
     username: str = Field(min_length=1,max_length=40,pattern=r"^[a-zA-Z0-9_-]+$")
     password: str = Field(min_length=10,max_length=128)
+
+
+class NewUser(Signup):
     role: Literal["Admin","Employee"] = "Employee"
+
+
+@app.post("/api/register", status_code=201)
+def register(account: Signup):
+    if not db.create_user(con, account.username, account.password, "Employee"):
+        raise HTTPException(409, "Username already exists")
+    return {"username": account.username, "role": "Employee"}
 
 
 @app.post("/api/admin/users")
@@ -307,10 +317,8 @@ def add_user(account: NewUser, user: str = Depends(current_user)):
     with con.lock, con:
         if db.role_of(con,user)!="Admin":
             raise HTTPException(403,"Admin only")
-        if db.role_of(con,account.username):
+        if not db.create_user(con, account.username, account.password, account.role):
             raise HTTPException(409,"Username already exists")
-        salt = db.secrets.token_hex(16)
-        con.execute("INSERT INTO users VALUES(?,?,?,?)",(account.username,account.role,salt,db._hash(account.password,salt)))
     return {"username":account.username,"role":account.role}
 
 

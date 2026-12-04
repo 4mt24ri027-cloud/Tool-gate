@@ -41,14 +41,44 @@ function checkRow(name, value, label, checked) {
 }
 
 /* ---------- login ---------- */
+let registering = false;
+const loginHint = $("authHint").textContent;
+
+function setAuthMode(signup) {
+  registering = signup;
+  $("authTitle").textContent = $("loginBtn").textContent = signup ? "Create account" : "Sign in";
+  $("authSwitch").textContent = signup ? "Back to sign in" : "Create account";
+  $("authHint").textContent = signup ? "Choose a username using letters, numbers, underscores or hyphens (up to 40 characters) and a password of 10–128 characters." : loginHint;
+  $("p").autocomplete = signup ? "new-password" : "current-password";
+  $("p").value = $("loginError").textContent = "";
+}
+
+$("authSwitch").onclick = () => setAuthMode(!registering);
+
 async function doLogin() {
+  if ($("loginBtn").disabled) return;
+  $("loginBtn").disabled = $("authSwitch").disabled = true;
   $("loginError").textContent = "";
   try {
-    const d = await request(API.login, {username:$("u").value.trim(),password:$("p").value});
+    const credentials = {username:$("u").value.trim(),password:$("p").value};
+    if (registering) {
+      if (!/^[a-zA-Z0-9_-]{1,40}$/.test(credentials.username) ||
+          credentials.password.length < 10 || credentials.password.length > 128) {
+        throw Error("Check the username and password requirements below the buttons.");
+      }
+      await request({method:"POST",url:"/api/register"}, credentials);
+      setAuthMode(false);
+      $("authHint").textContent = "Account created. Enter your password to sign in.";
+      $("p").focus();
+      return;
+    }
+    const d = await request(API.login, credentials);
+    $("authHint").textContent = loginHint;
     S.token=d.token; S.role=d.role; S.username=d.user;
     sessionStorage.setItem("tg",JSON.stringify({t:S.token,r:S.role,u:S.username}));
     await enterApp();
   } catch(e){ $("loginError").textContent=e.message; }
+  finally { $("loginBtn").disabled = $("authSwitch").disabled = false; }
 }
 function signOut() {
   stopTimeline();

@@ -88,6 +88,19 @@ def seed(con):
                          ("recipient", "colleague"), ("recipient", "other_colleague")])
 
 
+@_serialized
+def create_user(con, username, password, role):
+    """Insert once so a duplicate signup cannot change an existing account."""
+    salt = secrets.token_hex(16)
+    with con:
+        row = con.execute(
+            "INSERT INTO users(username, role, pw_salt, pw_hash) VALUES(?,?,?,?) "
+            "ON CONFLICT(username) DO NOTHING",
+            (username, role, salt, _hash(password, salt)),
+        )
+    return row.rowcount == 1
+
+
 class LoginLimited(Exception):
     """Five failed attempts for an account within one minute."""
 
