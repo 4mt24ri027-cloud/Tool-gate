@@ -9,6 +9,9 @@ from threading import RLock
 from .contract import FILES, RECIPIENTS
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS findings(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, task_id INTEGER,
+                                    source TEXT, category TEXT, severity TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id);
 CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, role TEXT NOT NULL, pw_salt TEXT, pw_hash TEXT);
 CREATE TABLE IF NOT EXISTS contacts(id TEXT PRIMARY KEY,owner TEXT NOT NULL,email TEXT NOT NULL,UNIQUE(owner,email));
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, username TEXT NOT NULL, created REAL NOT NULL);
