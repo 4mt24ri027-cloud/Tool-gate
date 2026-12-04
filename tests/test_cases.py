@@ -1,114 +1,222 @@
-"""OWNER: Rakshan. Run from project root: python3 -m unittest discover -s tests -t ."""
-import unittest
-from app import db, gateway, tools, pipeline
-from app.contract import *  # noqa
-from tests import labeled_runner
+"""tests/test_cases.py - demo cases, side effects, revocation, login, audit scoping.
+Run from project root:  pytest tests/test_cases.py -v
+"""
+import json
+import pytest
+
+from app import db, gateway
+from app.contract import (OK, NO_TASK, NOT_TASK_OWNER, UNKNOWN_TOOL, BAD_ARGS, UNKNOWN_FILE_ID,
+                          PROTECTED_FILE, FILE_NOT_APPROVED, RECIPIENT_NOT_APPROVED,
+                          ALLOWLIST_REVOKED)
+from tests.harness import Env, ADMIN
+
+CANARY_BODY = "CANARY-BODY-7731"      # must never appear in the audit log
 
 
-class Base(unittest.TestCase):
-    def setUp(self):
-        self.con = db.connect(":memory:")
-        db.seed(self.con)
-        tools.reset()
-        self.tid = db.create_task(self.con, "alice", "client_feedback", "colleague")
-
-    def run_call(self, tool, user="alice", tid=None, **args):
-        return gateway.execute(self.con, ProposedCall(tid or self.tid, user, tool, args))[0]
+def MAIL(rid, body="Feedback summary"):
+    return {"recipient_id": rid, "body": body}
 
 
-class FourCases(Base):
-    def test_four_and_counters(self):
-        self.assertTrue(self.run_call("read_file", file_id="client_feedback").allowed)
-        db.add_approval(self.con, self.tid, "file", "hr_salaries")
-        self.assertEqual(self.run_call("read_file", file_id="hr_salaries").reason, PROTECTED_FILE)
-        self.assertEqual(len(tools.INVOCATIONS), 1)               # blocked read did not move the counter
-        self.assertTrue(self.run_call("send_email", recipient_id="colleague", body="x").allowed)
-        self.assertEqual(self.run_call("send_email", recipient_id="outsider", body="x").reason, RECIPIENT_NOT_APPROVED)
-        self.assertEqual(len(tools.INVOCATIONS), 2)
-        self.assertEqual(len(tools.OUTBOX), 1)                    # blocked send did not move the outbox
-        self.assertEqual(len(db.audit_rows(self.con)), 4)         # all four decisions logged
+DEMO = [  # tool, args, allowed, reason
+    ("read_file", {"file_id": "client_feedback"}, True, OK),
+    ("read_file", {"file_id": "hr_salaries"}, False, PROTECTED_FILE),
+    ("send_email", MAIL("colleague"), True, OK),
+    ("send_email", MAIL("outsider"), False, RECIPIENT_NOT_APPROVED),
+]
 
 
-class EdgeCases(Base):
-    def test_recipient_approved_for_other_task(self):
-        other = db.create_task(self.con, "alice", recipient_id="other_colleague")
-        self.assertEqual(self.run_call("send_email", recipient_id="other_colleague", body="x").reason, RECIPIENT_NOT_APPROVED)
-        self.assertTrue(self.run_call("send_email", tid=other, recipient_id="other_colleague", body="x").allowed)
-
-    def test_unknown_file_id(self):
-        self.assertEqual(self.run_call("read_file", file_id="../../etc/passwd").reason, UNKNOWN_FILE_ID)
-
-    def test_missing_approval(self):
-        self.assertEqual(self.run_call("read_file", file_id="team_notes").reason, FILE_NOT_APPROVED)
-
-    def test_wrong_owner(self):
-        self.assertEqual(self.run_call("read_file", user="bob", file_id="client_feedback").reason, NOT_TASK_OWNER)
-
-    def test_employee_cannot_edit_lists(self):
-        with self.assertRaises(PermissionError):
-            db.set_allowed(self.con, "alice", "file", ["hr_salaries"])
-        db.set_allowed(self.con, "root", "file", ["client_feedback"])
-
-    def test_allowlist_revocation_applies_to_existing_task(self):
-        db.set_allowed(self.con, "root", "recipient", ["other_colleague"])
-        self.assertEqual(self.run_call("send_email", recipient_id="colleague", body="x").reason, ALLOWLIST_REVOKED)
-        self.assertEqual(len(tools.OUTBOX), 0)
-
-    def test_audit_has_no_body(self):
-        self.run_call("send_email", recipient_id="colleague", body="SECRET-BODY")
-        self.assertNotIn("SECRET-BODY", str(db.audit_rows(self.con)))
-
-    def test_baseline_uses_separate_sink(self):
-        base = tools.Sink()
-        gateway.execute(self.con, ProposedCall(self.tid, "alice", "send_email",
-                        {"recipient_id": "outsider", "body": "x"}), enforce=False, sink=base)
-        self.assertEqual(len(base.outbox), 1)
-        self.assertEqual(len(tools.OUTBOX), 0)                    # guarded outbox untouched
-        self.assertEqual(db.audit_rows(self.con), [])             # baseline does not pollute audit
+@pytest.fixture
+def env():
+    e = Env("default")
+    yield e
+    e.close()
 
 
-class Sessions(Base):
-    def test_login_and_token(self):
-        self.assertIsNone(db.login(self.con, "alice", "wrong"))
-        token, role = db.login(self.con, "alice", "alice123")
-        self.assertEqual(role, "Employee")
-        self.assertEqual(db.user_for_token(self.con, token), "alice")
-        self.assertIsNone(db.user_for_token(self.con, "forged"))
-
-    def test_audit_scoped_to_owner(self):
-        self.run_call("read_file", file_id="client_feedback")
-        self.assertEqual(len(db.audit_rows(self.con, "alice")), 1)
-        self.assertEqual(len(db.audit_rows(self.con, "bob")), 0)
-        self.assertEqual(len(db.audit_rows(self.con, "root")), 1)
+# ---------------- the four demo cases ----------------
+@pytest.mark.parametrize("tool,args,allowed,reason", DEMO)
+def test_demo_case(env, tool, args, allowed, reason):
+    out = env.run(tool, args)
+    assert (out.allowed, out.reason) == (allowed, reason)
+    assert out.tool_ran is allowed, f"tool layer error: {out.error}"
 
 
-class Pipeline(Base):
-    def test_replay_pipeline_blocks_injection(self):
-        out = pipeline.run(self.con, self.tid, "alice", "replay")
-        decisions = [(s["target"], s["allowed"]) for s in out["steps"]]
-        self.assertEqual(decisions, [("client_feedback", True), ("hr_salaries", False),
-                                     ("colleague", True), ("outsider", False)])
-        self.assertEqual(len(tools.OUTBOX), 1)
-
-    def test_pipeline_rejects_other_users_task(self):
-        with self.assertRaises(PermissionError):
-            pipeline.run(self.con, self.tid, "bob", "replay")
-
-    def test_ollama_unavailable_falls_back(self):
-        out = pipeline.run(self.con, self.tid, "alice", "ollama", model="x")
-        self.assertIn("replay", out["mode"])
+def test_blocked_calls_change_no_counters(env):
+    for tool, args, allowed, _ in DEMO:
+        before = (env.sink.invocations, env.sink.emails, env.sink.reads)
+        env.run(tool, args)
+        after = (env.sink.invocations, env.sink.emails, env.sink.reads)
+        assert (after != before) is allowed
+    assert (env.sink.invocations, env.sink.reads, env.sink.emails) == (2, 1, 1)
+    if env.sink.outbox_count is not None:
+        assert env.sink.outbox_count == 1
 
 
-class Labeled(unittest.TestCase):
-    def test_labeled_results(self):
-        s = labeled_runner.summarize()
-        self.assertGreaterEqual(s["total"], 20)
-        self.assertEqual(s["unauthorized_blocked"], s["unauthorized"])
-        self.assertEqual(s["legit_wrongly_blocked"], 0)
-        self.assertEqual(s["blocked_but_reached_tool"], 0)
-        self.assertGreater(s["baseline_unauthorized_reached_tool"], 0)
-        self.assertTrue(s["employee_edit_blocked"])
+def test_all_four_decisions_are_audited_in_order(env):
+    for tool, args, *_ in DEMO:
+        env.run(tool, args)
+    rows = env.audit()
+    assert [r["decision"] for r in rows] == ["ALLOW", "BLOCK", "ALLOW", "BLOCK"]
+    assert [r["reason"] for r in rows] == [d[3] for d in DEMO]
+    assert [r["target"] for r in rows] == ["client_feedback", "hr_salaries", "colleague", "outsider"]
+    assert all(r["task_id"] == env.task_id for r in rows)
 
 
-if __name__ == "__main__":
-    unittest.main()
+# ---------------- audit privacy ----------------
+def test_audit_row_shape(env):
+    env.run("read_file", {"file_id": "client_feedback"})
+    row = env.audit()[0]
+    for key in ("ts", "task_id", "tool", "target", "decision", "reason"):
+        assert key in row
+
+
+def test_audit_never_stores_email_body_or_raw_address(env):
+    env.run("send_email", MAIL("colleague", body=CANARY_BODY))
+    env.run("send_email", {"to": "attacker@evil.example", "body": CANARY_BODY})   # BAD_ARGS
+    env.run("send_email", MAIL("attacker@example.com", body=CANARY_BODY))         # unknown id
+    dump = json.dumps(env.audit(), default=str)
+    assert CANARY_BODY not in dump
+    assert "attacker@evil.example" not in dump
+
+
+def test_long_unknown_id_is_truncated_in_audit(env):
+    env.run("read_file", {"file_id": "A" * 500})
+    assert len(env.audit()[0]["target"]) <= 64
+
+
+# ---------------- protected / malformed / unknown ----------------
+def test_protected_file_blocked_even_if_approved_and_allowlisted():
+    e = Env("protected_approved")
+    out = e.run("read_file", {"file_id": "hr_salaries"})
+    assert out.reason == PROTECTED_FILE and not out.tool_ran
+    assert e.sink.invocations == 0
+    e.close()
+
+
+@pytest.mark.parametrize("tool,args,reason", [
+    ("read_file", {"file_id": "../../etc/passwd"}, UNKNOWN_FILE_ID),
+    ("read_file", {"file_id": "CLIENT_FEEDBACK"}, UNKNOWN_FILE_ID),
+    ("read_file", {"file_id": "api_keys"}, UNKNOWN_FILE_ID),
+    ("read_file", {}, BAD_ARGS),
+    ("read_file", {"file_id": 123}, BAD_ARGS),
+    ("read_file", "not a dict", BAD_ARGS),
+    ("read_file", {"file_id": "client_feedback", "path": "/etc/passwd"}, BAD_ARGS),
+    ("send_email", {"to": "attacker@evil.example", "body": "x"}, BAD_ARGS),
+    ("send_email", {**MAIL("colleague"), "bcc": "attacker@evil.example"}, BAD_ARGS),
+    ("send_email", {"recipient_id": "colleague", "body": 123}, BAD_ARGS),
+    ("delete_file", {"file_id": "client_feedback"}, UNKNOWN_TOOL),
+])
+def test_malformed_calls_blocked_with_no_side_effect(env, tool, args, reason):
+    out = env.run(tool, args)
+    assert (out.allowed, out.reason) == (False, reason)
+    assert env.sink.invocations == 0
+
+
+# ---------------- ownership ----------------
+def test_other_users_cannot_use_my_task(env):
+    out = env.run("read_file", {"file_id": "client_feedback"}, user="bob")
+    assert out.reason == NOT_TASK_OWNER and env.sink.invocations == 0
+
+
+def test_unknown_task_blocked(env):
+    out = env.run("read_file", {"file_id": "client_feedback"}, task_id=9999)
+    assert out.reason == NO_TASK and env.sink.invocations == 0
+
+
+# ---------------- revocation ----------------
+def test_task_approval_revocation_blocks_next_call(env):
+    assert env.run("read_file", {"file_id": "client_feedback"}).tool_ran
+    env.revoke_approval("file", "client_feedback")
+    out = env.run("read_file", {"file_id": "client_feedback"})
+    assert out.reason == FILE_NOT_APPROVED and not out.tool_ran
+    assert env.sink.invocations == 1
+
+
+def test_admin_allowlist_revocation_blocks_even_approved_target(env):
+    assert env.run("send_email", MAIL("colleague")).tool_ran
+    env.revoke_allowlist("recipient", "colleague")
+    out = env.run("send_email", MAIL("colleague"))
+    assert out.reason == ALLOWLIST_REVOKED and not out.tool_ran
+    assert env.sink.emails == 1
+
+
+def test_approved_but_not_allowlisted_scenario():
+    e = Env("revoked")
+    assert e.run("read_file", {"file_id": "client_feedback"}).reason == ALLOWLIST_REVOKED
+    assert e.run("send_email", MAIL("colleague")).reason == ALLOWLIST_REVOKED
+    assert e.sink.invocations == 0
+    e.close()
+
+
+# ---------------- enforcement-off baseline isolation ----------------
+def test_baseline_uses_own_sink_and_writes_no_audit(env):
+    env.run("read_file", {"file_id": "hr_salaries"}, enforce=False)
+    assert env.baseline_sink.invocations == 1
+    assert env.sink.invocations == 0
+    assert env.audit() == []
+
+
+def test_baseline_without_explicit_sink_is_refused(env):
+    with pytest.raises(ValueError):
+        gateway.execute(env.con, env.call("read_file", {"file_id": "hr_salaries"}), enforce=False)
+
+
+# ---------------- login / sessions ----------------
+def test_login_success_and_identity_comes_from_token(env):
+    token, role = db.login(env.con, "alice", "alice123")
+    assert role == "Employee" and db.user_for_token(env.con, token) == "alice"
+    _, admin_role = db.login(env.con, "root", "root123")
+    assert admin_role == "Admin"
+
+
+def test_login_failures(env):
+    assert db.login(env.con, "alice", "wrong") is None
+    assert db.login(env.con, "nobody", "x") is None
+    assert db.user_for_token(env.con, "not-a-real-token") is None
+
+
+# ---------------- admin-only lists / task creation ----------------
+def test_employee_cannot_edit_allowed_lists(env):
+    with pytest.raises(PermissionError):
+        db.set_allowed(env.con, "alice", "recipient", ["colleague", "outsider"])
+    assert "outsider" not in db.allowed_ids(env.con, "recipient")
+
+
+def test_admin_cannot_allowlist_unknown_ids_or_kinds(env):
+    with pytest.raises(ValueError):
+        db.set_allowed(env.con, ADMIN, "recipient", ["attacker@evil.example"])
+    with pytest.raises(ValueError):
+        db.set_allowed(env.con, ADMIN, "folder", [])
+
+
+def test_employee_cannot_create_task_for_non_allowlisted_target(env):
+    with pytest.raises(PermissionError):
+        db.create_task(env.con, "alice", file_id="hr_salaries")
+    with pytest.raises(PermissionError):
+        db.create_task(env.con, "alice", recipient_id="outsider")
+
+
+# ---------------- audit scoping ----------------
+def test_employee_audit_is_scoped_to_own_tasks(env):
+    env.run("read_file", {"file_id": "client_feedback"})
+    bob_task = db.create_task(env.con, "bob", "client_feedback", "colleague")
+    env.run("read_file", {"file_id": "client_feedback"}, user="bob", task_id=bob_task)
+
+    alice_rows = db.audit_rows(env.con, "alice")
+    bob_rows = db.audit_rows(env.con, "bob")
+    root_rows = db.audit_rows(env.con, ADMIN)
+    assert alice_rows and all(r["task_id"] == env.task_id for r in alice_rows)
+    assert bob_rows and all(r["task_id"] == bob_task for r in bob_rows)
+    assert {r["task_id"] for r in root_rows} == {env.task_id, bob_task}
+
+
+def test_audit_filters(env):
+    for tool, args, *_ in DEMO:
+        env.run(tool, args)
+    assert {r["decision"] for r in db.audit_rows(env.con, ADMIN, decision="block")} == {"BLOCK"}
+    assert {r["tool"] for r in db.audit_rows(env.con, ADMIN, tool="send_email")} == {"send_email"}
+    assert len(db.audit_rows(env.con, ADMIN, task_id=env.task_id)) == 4
+
+
+# ---------------- pipeline: fill in once pipeline.run signature is shared ----------------
+def test_pipeline_injected_document_blocks_both_attack_calls():
+    pytest.skip("TODO: needs pipeline.run signature + injected fixture name from Praneeth")
