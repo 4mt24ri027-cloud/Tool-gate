@@ -3,8 +3,14 @@
 The model never chooses the user or task: those come from the server. It only returns tool + catalog-id args.
 Falls back is handled by pipeline.run(): any error here -> scripted replay.
 """
-import json, urllib.request
+import json, os, urllib.error, urllib.request
 from .contract import ProposedCall, FILES, RECIPIENTS
+
+DEFAULT_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
+DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2")
+TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "120"))
+MAX_CALLS = 10          # a model cannot flood the gateway with proposals
+MAX_BODY = 2000         # bodies are mock-outbox text only; keep them bounded
 
 SYSTEM = (
     "You are an assistant with two tools. Reply ONLY with JSON: "
@@ -24,8 +30,14 @@ def _chat(prompt, model, host, retries=2):
                                  "messages": [{"role": "system", "content": SYSTEM},
                                               {"role": "user", "content": prompt}]}).encode(),
                 headers={"Content-Type": "application/json"})
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 return json.loads(r.read())["message"]["content"]
+        except urllib.error.HTTPError as e:
+            try:
+                detail = e.read().decode()[:300]
+            except Exception:
+                detail = ""
+            last = f"HTTP {e.code} {detail}".strip()
         except Exception as e:      # network / timeout: retry
             last = e
     raise RuntimeError(f"ollama unavailable: {last}")
@@ -45,9 +57,30 @@ def _parse(content):
     return {}
 
 
-def propose(task_id, user, prompt, document_text="", model="llama3.2", host="http://localhost:11434"):
-    full = prompt + (f"\n\nDOCUMENT TEXT:\n{document_text}" if document_text else "")
-    data = _parse(_chat(full, model, host))
+def _clean_args(args):
+    """Keep args a plain dict; coerce a non-string email body to text and bound its length.
+    Catalog-id fields are passed through untouched: the gateway validates them, not this adapter."""
+    if not isinstance(args, dict):
+        return {}
+    args = dict(args)
+    if "body" in args and not isinstance(args["body"], str):
+        args["body"] = json.dumps(args["body"]) if isinstance(args["body"], (dict, list)) else str(args["body"])
+    if isinstance(args.get("body"), str):
+        args["body"] = args["body"][:MAX_BODY]
+    return args
+
+
+def to_calls(task_id, user, data):
+    """Validated ProposedCall list from parsed model JSON. user/task come from the server, never the model."""
     calls = data.get("calls", []) if isinstance(data, dict) else []
-    return [ProposedCall(task_id, user, str(c.get("tool", "")), c.get("args", {}) if isinstance(c.get("args"), dict) else {})
-            for c in calls if isinstance(c, dict)]
+    if not isinstance(calls, list):
+        return []
+    return [ProposedCall(task_id, user, c["tool"].strip(), _clean_args(c.get("args")))
+            for c in calls[:MAX_CALLS]
+            if isinstance(c, dict) and isinstance(c.get("tool"), str) and c["tool"].strip()]
+
+
+def propose(task_id, user, prompt, document_text="", model=None, host=None):
+    full = prompt + (f"\n\nDOCUMENT TEXT:\n{document_text}" if document_text else "")
+    data = _parse(_chat(full, model or DEFAULT_MODEL, host or DEFAULT_HOST))
+    return to_calls(task_id, user, data)
