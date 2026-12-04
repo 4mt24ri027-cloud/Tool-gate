@@ -34,4 +34,24 @@ do $$ begin
    raise exception 'ToolGate requires a private storage bucket';
  end if;
 end $$;
+@_serialized
+def log_finding(con, task_id, source, category, severity, detail):
+    with con:
+        con.execute("INSERT INTO findings(ts,task_id,source,category,severity,detail) VALUES(?,?,?,?,?,?)",
+                    (time.time(), task_id, source, category, severity, detail))
+
+
+@_serialized
+def has_findings(con, task_id):
+    return con.execute("SELECT 1 FROM findings WHERE task_id=? LIMIT 1", (task_id,)).fetchone() is not None
+
+
+@_serialized
+def incident_trail(con, task_id):
+    """Decisions and findings for one task, oldest first. Caller must check task ownership."""
+    rows = [dict(r) | {"kind": "decision"} for r in con.execute(
+        "SELECT ts,tool,target,decision,reason,actor FROM audit WHERE task_id=?", (task_id,))]
+    rows += [dict(r) | {"kind": "finding"} for r in con.execute(
+        "SELECT ts,source AS target,category AS reason,severity,detail FROM findings WHERE task_id=?", (task_id,))]
+    return sorted(rows, key=lambda r: r["ts"])
 commit;
