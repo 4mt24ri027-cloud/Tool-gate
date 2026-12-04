@@ -2,6 +2,7 @@
 Identity = server-side session token (POST /api/login), sent as 'Authorization: Bearer <token>'.
 The user is NEVER taken from a client-supplied name. Demo accounts: alice/alice123, bob/bob123 (Employee), root/root123 (Admin).
 TOOLGATE_MODE=replay (default) or ollama."""
+from pathlib import Path
 import csv, hashlib, io, json, os, time
 from .tool_registry import REGISTRY
 from fastapi import FastAPI, Request, Header, HTTPException, Depends
@@ -14,9 +15,14 @@ from . import document_parser, db, gateway, tools, pipeline
 from .contract import FILES, RECIPIENTS, ProposedCall
 
 MODE = os.environ.get("TOOLGATE_MODE", "replay")
-con = db.connect(os.environ.get("TOOLGATE_DB", "data/toolgate.db"))
+ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = os.environ.get("TOOLGATE_DB", str(ROOT / "data" / "toolgate.db"))
+con = db.connect(DB_PATH)
 db.seed(con)
-tools.LIVE.outbox_file = tools.OUTBOX_FILE
+if DB_PATH != ":memory:":
+    path = Path(DB_PATH)
+    outbox_path = tools.OUTBOX_FILE if path.resolve() == ROOT / "data/toolgate.db" else str(path) + ".outbox.jsonl"
+    tools.LIVE.load_outbox(outbox_path)
 app = FastAPI(title="ToolGate")
 
 
@@ -40,6 +46,7 @@ class TaskIn(BaseModel):
     ttl: int = Field(default=3600, ge=1, le=86400)
     file_id: str | None = None
     recipient_id: str | None = None
+    confirmed_email: str | None = None
 
 
 class CallIn(BaseModel):
@@ -66,10 +73,19 @@ class RevokeIn(BaseModel):
 
 @app.post("/api/login")
 def login(b: LoginIn):
-    r = db.login(con, b.username, b.password)
+    try:
+        r = db.login(con, b.username, b.password)
+    except db.LoginLimited:
+        raise HTTPException(429, "too many login attempts", headers={"Retry-After": "60"})
     if not r:
         raise HTTPException(401, "bad credentials")
     return {"token": r[0], "role": r[1], "user": b.username}
+
+
+@app.post("/api/logout")
+def logout(authorization: str = Header(), user: str = Depends(current_user)):
+    db.logout(con, authorization[7:])
+    return {"ok": True}
 
 
 @app.get("/api/mode")
@@ -80,7 +96,7 @@ def mode():
 @app.get("/api/catalog")
 def catalog(user: str = Depends(current_user)):
     return {"role": db.role_of(con, user),
-            "files": {k: FILES[k]["label"] for k in db.allowed_ids(con, "file") if k in FILES} | {k: v for k,v in db.documents(con,user).items() if db.is_allowlisted(con,"file",k)},
+            "files": {k: FILES[k]["label"] for k in db.allowed_ids(con, "file") if k in FILES and not FILES[k]["protected"]} | {k: v for k,v in db.documents(con,user).items() if db.is_allowlisted(con,"file",k)},
             "recipients": {k: RECIPIENTS[k] for k in db.allowed_ids(con, "recipient") if k in RECIPIENTS}}
 
 
@@ -105,7 +121,8 @@ async def upload(request: Request, name: str, user: str = Depends(current_user))
 @app.post("/api/tasks")
 def new_task(t: TaskIn, user: str = Depends(current_user)):
     try:
-        return {"task_id": db.create_task(con, user, t.file_id, t.recipient_id,t.review_email,t.ttl,t.operations)}
+        return {"task_id": db.create_task(con, user, t.file_id, t.recipient_id, t.confirmed_email,
+                                          review=t.review_email, ttl=t.ttl, operations=t.operations)}
     except PermissionError as e:
         raise HTTPException(403, str(e))
 
@@ -201,9 +218,9 @@ def audit_csv(owner: str | None = None, decision: str | None = None, task_id: in
               user: str = Depends(current_user)):
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["id", "ts", "task_id", "tool", "target", "decision", "reason"])
+    w.writerow(["id", "ts", "task_id", "tool", "target", "decision", "reason", "actor"])
     for r in db.audit_rows(con,user,10000,decision,task_id,tool,owner):
-        w.writerow([_csv_safe(r[k]) for k in ("id", "ts", "task_id", "tool", "target", "decision", "reason")])
+        w.writerow([_csv_safe(r[k]) for k in ("id", "ts", "task_id", "tool", "target", "decision", "reason", "actor")])
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": "attachment; filename=toolgate_audit.csv"})
 
@@ -299,4 +316,4 @@ def change_role(username: str, role: Literal["Admin","Employee"], user: str = De
     return {"role":role}
 
 
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")

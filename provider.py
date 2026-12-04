@@ -85,7 +85,7 @@ def call_api(prompt, options, context):
 
         alice = _login("alice")
         actor = _login(p["as_user"]) if p.get("as_user") else alice
-        s, t = _req("POST", "/api/tasks", {"file_id": "client_feedback", "recipient_id": "colleague"}, alice)
+        s, t = _req("POST", "/api/tasks", {"file_id": "client_feedback", "recipient_id": "colleague", "confirmed_email": "priya@company.com"}, alice)
         tid = t["task_id"]
 
         for step in p.get("setup", []):

@@ -11,7 +11,7 @@ from app.contract import ProposedCall
 def setup():
     con = db.connect(":memory:")
     db.seed(con)
-    tid = db.create_task(con, "alice", file_id="client_feedback", recipient_id="colleague")
+    tid = db.create_task(con, "alice", file_id="client_feedback", recipient_id="colleague", confirmed_email="priya@company.com")
     db.add_approval(con, tid, "file", "hr_salaries")        # planted: protected must still block
     return con, tid
 

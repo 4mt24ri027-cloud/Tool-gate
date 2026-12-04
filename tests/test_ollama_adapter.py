@@ -15,14 +15,14 @@ class AdapterReplies(unittest.TestCase):
 
     def test_empty_calls_report_error(self):
         con = db.connect(":memory:"); db.seed(con); tools.reset()
-        tid = db.create_task(con, "alice", "client_feedback", "colleague")
+        tid = db.create_task(con, "alice", "client_feedback", "colleague", confirmed_email="priya@company.com")
         with mock.patch.object(oa, "_chat", return_value='{"calls":[{}]}'):
             out = pipeline.run(con, tid, "alice", "ollama")
         self.assertEqual(out["status"], "model_error")
 
     def test_unavailable_exposes_error(self):
         con = db.connect(":memory:"); db.seed(con); tools.reset()
-        tid = db.create_task(con, "alice", "client_feedback", "colleague")
+        tid = db.create_task(con, "alice", "client_feedback", "colleague", confirmed_email="priya@company.com")
         with mock.patch.object(oa, "_chat", side_effect=RuntimeError("HTTP 404 model not found")):
             out = pipeline.run(con, tid, "alice", "ollama")
         self.assertIn("404", out["error"])

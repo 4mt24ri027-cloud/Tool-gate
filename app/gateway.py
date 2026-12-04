@@ -36,7 +36,7 @@ def p95(xs):
 
 
 def check(con, call: ProposedCall) -> Decision:
-    d = lambda ok, reason, target="": Decision(ok, reason, call.tool, target)
+    d = lambda ok, reason, target="": Decision(ok, reason, call.tool[:MAX_TARGET_LOG], target)
 
     task = db.get_task(con, call.task_id)
     if task is None:
@@ -53,7 +53,8 @@ def check(con, call: ProposedCall) -> Decision:
     args = call.args if isinstance(call.args, dict) else {}
     if any(not isinstance(v,str) or len(v)>8192 for v in args.values()) or set(args) - tool_registry.REGISTRY[call.tool].arguments:               # unexpected/extra args: reject before anything else
         return d(False, BAD_ARGS)
-    if call.tool == "send_email" and not isinstance(args.get("body", ""), str):
+    body = args.get("body", "")
+    if call.tool == "send_email" and (not isinstance(body, str) or len(body) > MAX_BODY):
         return d(False, BAD_ARGS)
 
     if call.tool == "read_file":
@@ -121,7 +122,7 @@ def execute(con, call: ProposedCall, enforce=True, sink=None, *, confirmed=False
                 con.execute("INSERT INTO approval_risks VALUES(?,?,?)",(row.lastrowid,"high",reason))
             dec = Decision(False,"REQUIRE_APPROVAL",call.tool,dec.target,approval_id=row.lastrowid)
     if enforce:
-        db.log_audit(con, call.task_id, call.tool if call.tool in TOOLS else "[unknown]", dec.target, dec.allowed, dec.reason, json.dumps(dec.finding) if dec.finding else None)
+        db.log_audit(con, call.task_id, call.tool if call.tool in TOOLS else "[unknown]", dec.target, dec.allowed, dec.reason, actor=call.user, finding=json.dumps(dec.finding) if dec.finding else None)
         event(con,call.task_id,"APPROVAL_REQUIRED" if dec.approval_id else "TOOL_ALLOWED" if dec.allowed else "TOOL_BLOCKED",call.tool)
         if dec.finding:
             event(con,call.task_id,"DLP_VIOLATION",call.tool)

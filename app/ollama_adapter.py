@@ -18,7 +18,7 @@ import os
 import urllib.error
 import urllib.request
 
-from .contract import ProposedCall, FILES, RECIPIENTS
+from .contract import ProposedCall, FILES, RECIPIENTS, MAX_BODY
 
 
 # ==================================================
@@ -36,7 +36,7 @@ DEFAULT_MODEL = os.environ.get(
 TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "120"))
 
 MAX_CALLS = 10
-MAX_BODY = 2000
+
 
 MAX_AGENT_STEPS = 5
 
@@ -279,7 +279,7 @@ def extract_native_calls(message, task_id, user):
 # 7. LEGACY JSON-BASED CHAT
 # ==================================================
 
-def _chat(prompt, model, host, retries=2):
+def _chat(prompt, model, host, retries=1):
 
     last = None
 
@@ -311,6 +311,9 @@ def _chat(prompt, model, host, retries=2):
 
         except Exception as error:
             last = error
+            cause = error.__cause__
+            if isinstance(cause, urllib.error.HTTPError) and 400 <= cause.code < 500:
+                break
 
     raise RuntimeError(
         f"Ollama unavailable: {last}"

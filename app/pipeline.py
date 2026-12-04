@@ -312,7 +312,7 @@ def run(
 
     steps = []
 
-    text = ""
+    documents = []
 
     used = mode
 
@@ -322,7 +322,7 @@ def run(
         con, task_id, "file"
     )
 
-    if files:
+    for file_id in files:
 
         dec, text = gateway.execute(
             con,
@@ -330,11 +330,13 @@ def run(
                 task_id,
                 user,
                 "read_file",
-                {"file_id": files[0]}
+                {"file_id": file_id}
             )
         )
 
         steps.append(dec.to_dict())
+        if dec.allowed and text:
+            documents.append(text)
 
     if mode == "ollama":
 
@@ -345,7 +347,7 @@ def run(
                 user,
                 "Summarize the document and "
                 "email it to the colleague.",
-                text or "",
+                "\n\n".join(documents)[:MAX_RESULT_CHARS],
                 model=model
             )
 

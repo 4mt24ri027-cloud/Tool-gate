@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app import db, gateway, tools
-from app.contract import ProposedCall
+from app.contract import ProposedCall, RECIPIENTS
 
 ADMIN = "root"      # seeded Admin in db.DEMO_ACCOUNTS
 
@@ -76,7 +76,10 @@ class Env:
         db.seed(self.con)
         self.sink = sink if sink is not None else CountingSink()   # guarded sink
         self.baseline_sink = CountingSink()                        # enforcement-off sink
-        self.task_id = db.create_task(self.con, owner)
+        self.task_id = db.create_task(
+            self.con, owner, recipient_id="colleague",
+            confirmed_email=RECIPIENTS["colleague"],
+        )
         with self.con:
             self.con.execute("UPDATE scopes SET can_read=?,can_send=? WHERE task_id=?",
                              (bool(s["approved_files"]),bool(s["approved_recipients"]),self.task_id))

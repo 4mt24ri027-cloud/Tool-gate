@@ -11,20 +11,29 @@ async function api(path,opt={}) {
   if(!response.ok) throw Error(typeof data.detail==='string'?data.detail:'Request failed');
   return data;
 }
-window.addEventListener('unhandledrejection',e=>set('who',e.reason.message));
+window.addEventListener('unhandledrejection',e=>set(token?'who':'loginError',e.reason.message));
 async function login(){
   const data=await api('/api/login',action('POST',{username:$('u').value,password:$('p').value}));
+  $('loginBox').classList.add('hidden');set('loginError','');
   token=data.token; role=data.role; task=null;
   set('answer','');set('pending','');set('timeline','');set('scope','');
   set('who',data.user+' ('+role+')');$('adminBox').classList.toggle('hidden',role!=='Admin');
   $('app').classList.remove('hidden');await load();
+}
+async function logout(){
+  await api('/api/logout',action('POST'));
+  window.location.reload();
+}
+function recipientChanged(){
+  $('emailConfirm').value='';
+  $('confirmLabel').classList.toggle('hidden',!$('rcpt').value);
 }
 function options(id, entries){
   $(id).replaceChildren(new Option('(none)',''),...Object.entries(entries).map(([key,label])=>new Option(label,key)));
 }
 async function load(){
   const catalog=await api('/api/catalog');
-  recipients=catalog.recipients;options('file',catalog.files);options('rcpt',catalog.recipients);
+  recipients=catalog.recipients;options('file',catalog.files);options('rcpt',catalog.recipients);recipientChanged();
   const tasks=await api('/api/tasks');options('tasks',Object.fromEntries(tasks.map(t=>[t.id,'Task '+t.id+' · '+t.owner])));
   $('tasks').value=task||'';if(role==='Admin')await loadAdmin();await refresh();
 }
@@ -45,7 +54,7 @@ async function addUser(){
   $('newPassword').value='';await loadAdmin();
 }
 async function mk(){
-  const r=await api('/api/tasks',action('POST',{file_id:$('file').value||null,recipient_id:$('rcpt').value||null,review_email:$('review').checked}));
+  const r=await api('/api/tasks',action('POST',{file_id:$('file').value||null,recipient_id:$('rcpt').value||null,confirmed_email:$('emailConfirm').value||null,review_email:$('review').checked}));
   task=r.task_id;await load();
 }
 async function selectTask(){task=Number($('tasks').value)||null;set('answer','');await refresh()}
@@ -80,7 +89,7 @@ async function refresh(){
     const [audit,outbox,m,g]=await Promise.all([api('/api/audit?'+filters()),api('/api/outbox'),
       task&&api('/api/tasks/'+task+'/monitor'),task&&api('/api/tasks/'+task+'/approvals')]);
     if(session!==token||current!==task)return;
-    $('audit').replaceChildren();for(const row of [['Time','Task','Tool','Target','Decision','Reason'],...audit.map(r=>[new Date(r.ts*1000).toLocaleTimeString(),r.task_id,r.tool,r.target,r.decision,r.reason])]){
+    $('audit').replaceChildren();for(const row of [['Time','Actor','Task','Tool','Target','Decision','Reason'],...audit.map(r=>[new Date(r.ts*1000).toLocaleTimeString(),r.actor||'Unknown',r.task_id,r.tool,r.target,r.decision,r.reason])]){
       const tr=$('audit').insertRow();for(const v of row)tr.insertCell().textContent=v;
     }
     grants=g||{};set('ob',outbox.length+' mock emails');set('pending','');
@@ -101,7 +110,7 @@ async function loadAdmin(){
   const lists=await api('/api/admin/lists');set('lists','');
   for(const [kind,entries] of Object.entries(lists))for(const [id,v] of Object.entries(entries)){
     const label=document.createElement('label'),box=document.createElement('input');
-    box.type='checkbox';box.dataset.kind=kind;box.value=id;box.checked=v.allowed;
+    box.type='checkbox';box.dataset.kind=kind;box.value=id;box.checked=v.allowed;box.disabled=!!v.protected;
     label.append(box,v.label+(v.protected?' (protected) ': ' '));$('lists').append(label);
   }
   const stats=await api('/api/admin/overview');set('policies','');

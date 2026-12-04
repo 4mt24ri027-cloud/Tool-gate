@@ -18,7 +18,7 @@ def workspace():
                                   "-----BEGIN PRIVATE KEY-----", "EMP-123456", "CONFIDENTIAL synthetic forecast",
                                   "postgres://demo:example@localhost"])
 def test_sensitive_mail(workspace,text):
-    t = db.create_task(workspace,"alice",recipient_id="colleague")
+    t = db.create_task(workspace,"alice",recipient_id="colleague",confirmed_email="priya@company.com")
     sink = tools.Sink()
     call = ProposedCall(t,"alice","send_email",dict(recipient_id="colleague",body=text))
     decision,_ = gateway.execute(workspace,call,sink=sink)
@@ -39,7 +39,7 @@ def test_owned_pdf_and_provenance(workspace):
     db.set_allowed(workspace,"root","file",[fid])
     with pytest.raises(PermissionError):
         db.create_task(workspace,"bob",fid)
-    tid = db.create_task(workspace,"alice",fid,"colleague")
+    tid = db.create_task(workspace,"alice",fid,"colleague",confirmed_email="priya@company.com")
     with patch.object(document_parser,"parse_pdf",side_effect=AssertionError):
         assert not gateway.execute(workspace,ProposedCall(tid,"bob","read_file",dict(file_id=fid)))[0].allowed
     assert "EMP-000123" in gateway.execute(workspace,ProposedCall(tid,"alice","read_file",dict(file_id=fid)))[1]
@@ -57,7 +57,7 @@ def test_parser():
 def test_exact_approval(workspace,end,monkeypatch):
     sink = tools.Sink()
     monkeypatch.setattr(tools,"LIVE",sink)
-    t = db.create_task(workspace,"alice",recipient_id="colleague",review=True)
+    t = db.create_task(workspace,"alice",recipient_id="colleague",confirmed_email="priya@company.com",review=True)
     args = dict(recipient_id="colleague",body="the reviewed body")
     d,_ = gateway.execute(workspace,ProposedCall(t,"alice","send_email",args))
     args["body"]="changed"
@@ -77,7 +77,7 @@ def test_exact_approval(workspace,end,monkeypatch):
 
 
 def test_plugin_and_scope(workspace):
-    t=db.create_task(workspace,"alice","client_feedback","colleague",operations={"read_file"})
+    t=db.create_task(workspace,"alice","client_feedback","colleague",confirmed_email="priya@company.com",operations={"read_file"})
     for tool,args,reason in [
         ("plugin_register",{},"UNKNOWN_TOOL"),
         ("read_file",dict(file_id="client_feedback",permissions="Admin"),"BAD_ARGS"),
@@ -103,7 +103,7 @@ def test_concurrent_approval(workspace,monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     sink = tools.Sink()
     monkeypatch.setattr(tools,"LIVE",sink)
-    t = db.create_task(workspace,"alice",recipient_id="colleague",review=True)
+    t = db.create_task(workspace,"alice",recipient_id="colleague",confirmed_email="priya@company.com",review=True)
     d,_ = gateway.execute(workspace,ProposedCall(t,"alice","send_email",{"recipient_id":"colleague"}))
     def resolve():
         try:
@@ -117,7 +117,7 @@ def test_concurrent_approval(workspace,monkeypatch):
 
 
 def test_policy_failure_and_dlp_precede_approval(workspace,monkeypatch):
-    t=db.create_task(workspace,"alice",recipient_id="colleague",review=True)
+    t=db.create_task(workspace,"alice",recipient_id="colleague",confirmed_email="priya@company.com",review=True)
     call=ProposedCall(t,"alice","send_email",dict(recipient_id="colleague",body="password=DEMO"))
     assert gateway.execute(workspace,call)[0].reason=="SECRET_EXPOSURE"
     with patch.object(dlp,"inspect",side_effect=ValueError):

@@ -13,3 +13,7 @@ data/*.jsonl
 
 # OS
 .DS_Store
+
+# Local environment / secrets
+.env
+.env.*

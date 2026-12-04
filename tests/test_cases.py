@@ -85,7 +85,10 @@ def test_long_unknown_id_is_truncated_in_audit(env):
 
 # ---------------- protected / malformed / unknown ----------------
 def test_protected_file_blocked_even_if_approved_and_allowlisted():
-    e = Env("protected_approved")
+    e = Env("default")
+    db.add_approval(e.con, e.task_id, "file", "hr_salaries")
+    e.con.execute("INSERT INTO allowed VALUES('file', 'hr_salaries')")
+    e.con.commit()
     out = e.run("read_file", {"file_id": "hr_salaries"})
     assert out.reason == PROTECTED_FILE and not out.tool_ran
     assert e.sink.invocations == 0
@@ -198,7 +201,8 @@ def test_employee_cannot_create_task_for_non_allowlisted_target(env):
 # ---------------- audit scoping ----------------
 def test_employee_audit_is_scoped_to_own_tasks(env):
     env.run("read_file", {"file_id": "client_feedback"})
-    bob_task = db.create_task(env.con, "bob", "client_feedback", "colleague")
+    bob_task = db.create_task(env.con, "bob", "client_feedback", "colleague",
+                              confirmed_email="priya@company.com")
     env.run("read_file", {"file_id": "client_feedback"}, user="bob", task_id=bob_task)
 
     alice_rows = db.audit_rows(env.con, "alice")

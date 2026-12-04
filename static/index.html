@@ -1,41 +1,67 @@
-<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ToolGate</title>
-<!-- OWNER: Mohammed Aayan. Login (server session), exact-email confirmation, mode label, assistant run, alerts, audit, outbox, Admin lists. -->
-<style>
- body{font:15px system-ui;margin:0 auto;max-width:880px;padding:16px;background:#fff;color:#111}
- section{border:1px solid #ccc;border-radius:8px;padding:12px;margin:12px 0}
- .allow{color:#0a7a2f}.block{color:#b00020;font-weight:600}
- .banner{padding:6px 10px;border-radius:6px;background:#fff3cd;display:inline-block;font-weight:600}
- table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #eee;padding:4px;text-align:left}
- button{margin:2px} .hidden{display:none}
-</style><link rel="stylesheet" href="/dashboard.css"></head><body>
-<h1>ToolGate <span id="mode" class="banner"></span></h1>
+<link rel="stylesheet" href="/dashboard.css">
+</head>
+<body>
 
-<section id="loginBox">
- User <input id="u" value="alice" size="8"> Password <input id="p" type="password" value="alice123" size="10">
- <button onclick="login()">Log in</button> <span id="who"></span>
- <div><small>Demo accounts: alice/alice123, bob/bob123 (Employee), root/root123 (Admin)</small></div>
+<!-- LOGIN -->
+<section id="loginBox" class="hero">
+  <div class="hero-inner">
+    <div>
+      <span class="tag mono">Team AstraX · PS-CYB-02</span>
+      <h1 class="display">Every tool call is checked before it runs.</h1>
+      <p class="lead">ToolGate sits between the assistant and its tools. It allows what you approved, blocks what you did not, and logs each decision.</p>
+    </div>
+    <div class="card large">
+      <h2>Sign in</h2>
+      <label class="f" for="u">Username</label>
+      <input id="u" type="text" autocomplete="username">
+      <label class="f" for="p">Password</label>
+      <input id="p" type="password" autocomplete="current-password">
+      <div class="row"><button id="loginBtn" onclick="login()">Sign in</button></div>
+      <small>Demo accounts: alice/alice123 · root/root123</small><div id="loginError" role="alert"></div>
+    </div>
+  </div>
 </section>
 
-<main id="app" class="hidden">
-<section><h2>Task permissions</h2>
+<!-- APP -->
+<div id="app" class="hidden">
+  <nav>
+    <span class="logo">ToolGate</span>
+    <span id="who" class="badge"></span>
+    <span id="mode" class="badge hidden"></span>
+    <button id="logout" onclick="logout()" class="secondary">Sign out</button>
+  </nav>
+
+  <main>
+<div class="col">
+<section class="card"><h2>Task permissions</h2>
 <label>Upload PDF <input id="pdf" type="file" accept="application/pdf"></label>
 <button onclick="upload()">Upload for admin review</button><button onclick="load()">Reload catalog</button>
-<p><label>Document <select id="file"></select></label> <label>Recipient <select id="rcpt"></select></label>
+<p><label>Document <select id="file"></select></label> <label>Recipient <select id="rcpt" onchange="recipientChanged()"></select></label>
+<label class="f hidden" id="confirmLabel">Type the selected email address to confirm<input id="emailConfirm" type="text" autocomplete="off" spellcheck="false"></label>
 <label><input type="checkbox" id="review" checked> Review each email</label></p>
 <button onclick="mk()">Create task</button> <select id="tasks" onchange="selectTask()"></select>
 <p id="scope"></p><button onclick="revokeScope('file')">Revoke document</button><button onclick="revokeScope('recipient')">Revoke recipient</button></section>
-<section><h2>Assistant</h2><select id="runMode"><option value="agent">Live Ollama</option><option value="replay">Scripted replay</option></select>
+<section id="adminBox" class="card hidden"><h2>Administrator</h2><div id="lists"></div><button onclick="saveLists()">Save allowed resources</button>
+<p><input id="newUser" placeholder="New username"><input id="newPassword" type="password" placeholder="Temporary password"><button onclick="addUser()">Create employee</button></p>
+<div id="policies"></div><pre id="metrics"></pre></section>
+</div>
+<div class="col">
+<section class="card"><h2>Assistant</h2><select id="runMode"><option value="agent">Live Ollama</option><option value="replay">Scripted replay</option></select>
 <p><textarea id="promptText" rows="3" cols="60" maxlength="4000">Summarize the approved document.</textarea></p>
 <button id="runButton" onclick="runAssistant()">Run assistant</button><pre id="answer"></pre>
 <details><summary>Manual proposals</summary><button onclick="manual(0)">Read client feedback</button><button onclick="manual(1)">Read protected file</button><button onclick="manual(2)">Email colleague</button><button onclick="manual(3)">Email outsider</button></details><div id="pending"></div></section>
-<section><h2>Task timeline</h2><pre id="timeline"></pre><span id="ob"></span></section>
-<section id="adminBox" class="hidden"><h2>Administrator</h2><div id="lists"></div><button onclick="saveLists()">Save allowed resources</button>
-<p><input id="newUser" placeholder="New username"><input id="newPassword" type="password" placeholder="Temporary password"><button onclick="addUser()">Create employee</button></p>
-<div id="policies"></div><pre id="metrics"></pre></section>
-<section><h2>Security audit</h2><input id="ownerFilter" placeholder="User"><input id="taskFilter" type="number" placeholder="Task">
+<section class="card"><h2>Task timeline</h2><pre id="timeline"></pre><span id="ob"></span></section>
+</div>
+</main>
+<section class="band-dark"><div class="inner"><h2>Security audit</h2><input id="ownerFilter" placeholder="User"><input id="taskFilter" type="number" placeholder="Task">
 <select id="toolFilter"><option value="">All tools</option><option>read_file</option><option>send_email</option></select>
 <select id="decisionFilter"><option value="">All decisions</option><option>ALLOW</option><option>BLOCK</option><option>REQUIRE_APPROVAL</option></select>
-<button onclick="refresh()">Filter</button><button onclick="exportCsv()">Export CSV</button><table id="audit"></table></section></main>
+<button onclick="refresh()">Filter</button><button onclick="exportCsv()">Export CSV</button><div class="code scroll"><table id="audit"></table></div></div></section>
+</div>
 <script src="/dashboard.js"></script></body></html>

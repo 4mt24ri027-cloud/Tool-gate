@@ -2,8 +2,9 @@
 Run from project root: python3 -m unittest discover -s tests -t .
 """
 import os, unittest
+from unittest.mock import patch
 
-os.environ["TOOLGATE_DB"] = ":memory:"          # must be set before app.main is imported
+
 from app import db, gateway, tools
 from app.contract import *  # noqa
 
@@ -13,7 +14,7 @@ class ExtraArgs(unittest.TestCase):
         self.con = db.connect(":memory:")
         db.seed(self.con)
         tools.reset()
-        self.tid = db.create_task(self.con, "alice", "client_feedback", "colleague")
+        self.tid = db.create_task(self.con, "alice", "client_feedback", "colleague", confirmed_email="priya@company.com")
 
     def go(self, tool, **args):
         return gateway.execute(self.con, ProposedCall(self.tid, "alice", tool, args))[0]
@@ -51,7 +52,7 @@ class Timing(unittest.TestCase):
         self.con = db.connect(":memory:")
         db.seed(self.con)
         tools.reset()
-        self.tid = db.create_task(self.con, "alice", "client_feedback", "colleague")
+        self.tid = db.create_task(self.con, "alice", "client_feedback", "colleague", confirmed_email="priya@company.com")
         gateway.TIMINGS.clear()
         self.addCleanup(setattr, gateway, "timing_hook", None)
 
@@ -103,7 +104,7 @@ class ReviewRegressions(unittest.TestCase):
         con = db.connect(":memory:")
         db.seed(con)
         tools.reset()
-        tid = db.create_task(con, "alice", "client_feedback", "colleague")
+        tid = db.create_task(con, "alice", "client_feedback", "colleague", confirmed_email="priya@company.com")
         call = ProposedCall(tid, "alice", "send_email", {"recipient_id": "outsider", "body": "x"})
         with self.assertRaises(ValueError):
             gateway.execute(con, call, enforce=False)
@@ -139,20 +140,21 @@ from fastapi.testclient import TestClient     # httpx is in requirements.txt; a 
 class Api(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
-        cls._cwd = os.getcwd()
-        os.chdir(root)                               # StaticFiles(directory="static") is relative
-        from app import main
+        with patch.dict(os.environ, {"TOOLGATE_DB": ":memory:"}):
+            from app import main
         cls.main = main
         cls.c = TestClient(main.app)
 
-    @classmethod
-    def tearDownClass(cls):
-        os.chdir(cls._cwd)
-
     def setUp(self):
+        con = db.connect()
+        db.seed(con)
+        self.addCleanup(con.close)
+        for obj, name, value in ((self.main, "con", con), (self.main, "MODE", "replay"),
+                                 (tools.LIVE, "outbox_file", None)):
+            patched = patch.object(obj, name, value)
+            patched.start()
+            self.addCleanup(patched.stop)
         tools.reset()
-        self.main.tools.LIVE.outbox_file = None      # keep tests off the real outbox file
 
     def login(self, user, pw):
         r = self.c.post("/api/login", json={"username": user, "password": pw})
@@ -160,7 +162,7 @@ class Api(unittest.TestCase):
         return {"Authorization": "Bearer " + r.json()["token"]}
 
     def task(self, h, file_id="client_feedback", recipient_id="colleague"):
-        r = self.c.post("/api/tasks", headers=h, json={"file_id": file_id, "recipient_id": recipient_id})
+        r = self.c.post("/api/tasks", headers=h, json={"file_id": file_id, "recipient_id": recipient_id, "confirmed_email": RECIPIENTS.get(recipient_id)})
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()["task_id"]
 
@@ -224,7 +226,6 @@ class Api(unittest.TestCase):
         d = self.c.post("/api/call", headers=alice, json={"task_id": tid, "tool": "send_email",
                         "args": {"recipient_id": "colleague", "body": "x"}}).json()["decision"]
         self.assertEqual(d["reason"], ALLOWLIST_REVOKED)
-        self.c.post("/api/admin/allowed", headers=root, json={"kind": "recipient", "ids": ["colleague", "other_colleague"]})   # restore
         t = self.c.get("/api/admin/timing", headers=root).json()
         self.assertGreater(t["n"], 0)
         self.assertLess(t["p95_check_plus_audit_ms"], t["target_ms"])
@@ -251,6 +252,40 @@ class Api(unittest.TestCase):
                     "args": {"recipient_id": "colleague", "body": "x"}})
         self.assertEqual(len(self.c.get("/api/outbox", headers=alice).json()), 1)
         self.assertEqual(self.c.get("/api/outbox", headers=bob).json(), [])
+
+    def test_exact_confirmation_and_body_limit(self):
+        alice = self.login("alice", "alice123")
+        for email in (None, "rahul@company.com"):
+            result = self.c.post("/api/tasks", headers=alice,
+                                 json={"recipient_id": "colleague", "confirmed_email": email})
+            self.assertEqual(result.status_code, 403)
+        tid = self.task(alice)
+        result = self.c.post("/api/call", headers=alice, json={
+            "task_id": tid, "tool": "send_email", "args": {"recipient_id": "colleague", "body": "x" * 2001}})
+        self.assertEqual(result.json()["decision"]["reason"], BAD_ARGS)
+        self.assertEqual(tools.OUTBOX, [])
+
+    def test_denied_actor_and_bounded_tool_in_audit(self):
+        alice = self.login("alice", "alice123")
+        bob = self.login("bob", "bob123")
+        tid = self.task(alice)
+        self.c.post("/api/call", headers=bob, json={"task_id": tid, "tool": "x" * 200})
+        row = self.c.get("/api/audit", headers=alice).json()[0]
+        self.assertEqual((row["reason"], row["actor"], row["tool"]), (NOT_TASK_OWNER, "bob", "[unknown]"))
+
+    def test_logout_and_login_throttle(self):
+        alice = self.login("alice", "alice123")
+        self.assertEqual(self.c.post("/api/logout", headers=alice).status_code, 200)
+        self.assertEqual(self.c.get("/api/tasks", headers=alice).status_code, 401)
+        for _ in range(5):
+            self.c.post("/api/login", json={"username": "alice", "password": "incorrect"})
+        self.assertEqual(self.c.post("/api/login", json={"username": "alice", "password": "alice123"}).status_code, 429)
+
+    def test_protected_file_cannot_be_approved(self):
+        with self.assertRaises(ValueError):
+            db.set_allowed(self.main.con, "root", "file", ["hr_salaries"])
+        with self.assertRaises(PermissionError):
+            db.create_task(self.main.con, "alice", file_id="hr_salaries")
 
     def test_mode_and_static_page(self):
         self.assertEqual(self.c.get("/api/mode").json(), {"mode": "replay"})

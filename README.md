@@ -30,3 +30,5 @@ The suite includes deterministic proposal/handler checks and synthetic PDF, DLP,
 ## Local acceptance checks
 
 A live Qwen3 4B run uploaded the clean feedback PDF through FastAPI, received an admin allowlist entry and completed in two model iterations. The single authorized read used the server-generated document ID. The answer mentioned both clear onboarding and shorter weekly report generation. A separate headless Chrome rehearsal exercised employee task creation, email preview and rejection, protected-file denial and the admin counters. The repeatable automated tests use an isolated database and deterministic model replies.
+
+Each recipient task requires the user to type the exact catalog email address. Recreate older recipient tasks to confirm them after upgrading. Audit records created before actor tracking show an unknown actor. The sign-in screen and dashboard styling are adapted from the team's havyas frontend.
