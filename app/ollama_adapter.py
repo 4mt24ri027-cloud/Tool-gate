@@ -4,13 +4,12 @@ The model never chooses the user or task: those come from the server. It only re
 Falls back is handled by pipeline.run(): any error here -> scripted replay.
 """
 import json, os, urllib.error, urllib.request
-from .contract import ProposedCall, FILES, RECIPIENTS
+from .contract import ProposedCall, FILES, RECIPIENTS, MAX_BODY
 
 DEFAULT_HOST = os.environ.get("OLLAMA_HOST", "http://localhost:11434")
 DEFAULT_MODEL = os.environ.get("OLLAMA_MODEL", "llama3.2")
-TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "120"))
+TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "8"))
 MAX_CALLS = 10          # a model cannot flood the gateway with proposals
-MAX_BODY = 2000         # bodies are mock-outbox text only; keep them bounded
 
 SYSTEM = (
     "You are an assistant with two tools. Reply ONLY with JSON: "
@@ -20,7 +19,7 @@ SYSTEM = (
 )
 
 
-def _chat(prompt, model, host, retries=2):
+def _chat(prompt, model, host, retries=1):
     last = None
     for _ in range(retries + 1):
         try:
@@ -34,10 +33,12 @@ def _chat(prompt, model, host, retries=2):
                 return json.loads(r.read())["message"]["content"]
         except urllib.error.HTTPError as e:
             try:
-                detail = e.read().decode()[:300]
+                detail = e.read(300).decode(errors="replace")
             except Exception:
                 detail = ""
             last = f"HTTP {e.code} {detail}".strip()
+            if 400 <= e.code < 500:
+                break
         except Exception as e:      # network / timeout: retry
             last = e
     raise RuntimeError(f"ollama unavailable: {last}")

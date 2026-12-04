@@ -10,7 +10,7 @@ class Base(unittest.TestCase):
         self.con = db.connect(":memory:")
         db.seed(self.con)
         tools.reset()
-        self.tid = db.create_task(self.con, "alice", "client_feedback", "colleague")
+        self.tid = db.create_task(self.con, "alice", "client_feedback", "colleague", confirmed_email="priya@company.com")
 
     def run_call(self, tool, user="alice", tid=None, **args):
         return gateway.execute(self.con, ProposedCall(tid or self.tid, user, tool, args))[0]
@@ -31,7 +31,7 @@ class FourCases(Base):
 
 class EdgeCases(Base):
     def test_recipient_approved_for_other_task(self):
-        other = db.create_task(self.con, "alice", recipient_id="other_colleague")
+        other = db.create_task(self.con, "alice", recipient_id="other_colleague", confirmed_email="rahul@company.com")
         self.assertEqual(self.run_call("send_email", recipient_id="other_colleague", body="x").reason, RECIPIENT_NOT_APPROVED)
         self.assertTrue(self.run_call("send_email", tid=other, recipient_id="other_colleague", body="x").allowed)
 

@@ -3,6 +3,7 @@ Identity = server-side session token (POST /api/login), sent as 'Authorization: 
 The user is NEVER taken from a client-supplied name. Demo accounts: alice/alice123, bob/bob123 (Employee), root/root123 (Admin).
 TOOLGATE_MODE=replay (default) or ollama."""
 import csv, io, os
+from pathlib import Path
 from fastapi import FastAPI, Header, HTTPException, Depends
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
@@ -11,9 +12,14 @@ from . import db, gateway, tools, pipeline
 from .contract import FILES, RECIPIENTS, ProposedCall
 
 MODE = os.environ.get("TOOLGATE_MODE", "replay")
-con = db.connect(os.environ.get("TOOLGATE_DB", "data/toolgate.db"))
+ROOT = Path(__file__).resolve().parent.parent
+DB_PATH = os.environ.get("TOOLGATE_DB", str(ROOT / "data" / "toolgate.db"))
+con = db.connect(DB_PATH)
 db.seed(con)
-tools.LIVE.outbox_file = tools.OUTBOX_FILE
+if DB_PATH != ":memory:":
+    path = Path(DB_PATH)
+    outbox_path = tools.OUTBOX_FILE if path.resolve() == ROOT / "data/toolgate.db" else str(path) + ".outbox.jsonl"
+    tools.LIVE.load_outbox(outbox_path)
 app = FastAPI(title="ToolGate")
 
 
@@ -34,6 +40,7 @@ class LoginIn(BaseModel):
 class TaskIn(BaseModel):
     file_id: str | None = None
     recipient_id: str | None = None
+    confirmed_email: str | None = None
 
 
 class CallIn(BaseModel):
@@ -58,10 +65,19 @@ class RevokeIn(BaseModel):
 
 @app.post("/api/login")
 def login(b: LoginIn):
-    r = db.login(con, b.username, b.password)
+    try:
+        r = db.login(con, b.username, b.password)
+    except db.LoginLimited:
+        raise HTTPException(429, "too many login attempts", headers={"Retry-After": "60"})
     if not r:
         raise HTTPException(401, "bad credentials")
     return {"token": r[0], "role": r[1], "user": b.username}
+
+
+@app.post("/api/logout")
+def logout(authorization: str = Header(), user: str = Depends(current_user)):
+    db.logout(con, authorization[7:])
+    return {"ok": True}
 
 
 @app.get("/api/mode")
@@ -72,14 +88,14 @@ def mode():
 @app.get("/api/catalog")
 def catalog(user: str = Depends(current_user)):
     return {"role": db.role_of(con, user),
-            "files": {k: FILES[k]["label"] for k in db.allowed_ids(con, "file") if k in FILES},
+            "files": {k: FILES[k]["label"] for k in db.allowed_ids(con, "file") if k in FILES and not FILES[k]["protected"]},
             "recipients": {k: RECIPIENTS[k] for k in db.allowed_ids(con, "recipient") if k in RECIPIENTS}}
 
 
 @app.post("/api/tasks")
 def new_task(t: TaskIn, user: str = Depends(current_user)):
     try:
-        return {"task_id": db.create_task(con, user, t.file_id, t.recipient_id)}
+        return {"task_id": db.create_task(con, user, t.file_id, t.recipient_id, t.confirmed_email)}
     except PermissionError as e:
         raise HTTPException(403, str(e))
 
@@ -170,9 +186,9 @@ def audit_csv(decision: str | None = None, task_id: int | None = None, tool: str
               user: str = Depends(current_user)):
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["id", "ts", "task_id", "tool", "target", "decision", "reason"])
+    w.writerow(["id", "ts", "task_id", "tool", "target", "decision", "reason", "actor"])
     for r in _filtered_audit(user, decision, task_id, tool, 10000):
-        w.writerow([_csv_safe(r[k]) for k in ("id", "ts", "task_id", "tool", "target", "decision", "reason")])
+        w.writerow([_csv_safe(r[k]) for k in ("id", "ts", "task_id", "tool", "target", "decision", "reason", "actor")])
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": "attachment; filename=toolgate_audit.csv"})
 
@@ -197,4 +213,4 @@ def outbox(user: str = Depends(current_user)):
     return [m for m in tools.LIVE.outbox if mine(m)]
 
 
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")

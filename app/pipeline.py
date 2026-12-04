@@ -23,17 +23,19 @@ def run(con, task_id, user, mode="replay", model=None):
     task = db.get_task(con, task_id)
     if task is None or task["owner"] != user:
         raise PermissionError("not your task")
-    steps, text, used, error = [], "", mode, None
+    steps, documents, used, error = [], [], mode, None
 
     files = db.approved_ids(con, task_id, "file")
-    if files:
-        dec, text = gateway.execute(con, ProposedCall(task_id, user, "read_file", {"file_id": files[0]}))
+    for file_id in files:
+        dec, text = gateway.execute(con, ProposedCall(task_id, user, "read_file", {"file_id": file_id}))
         steps.append(dec.to_dict())
+        if dec.allowed and text:
+            documents.append(text)
 
     if mode == "ollama":
         try:
             proposals = ollama_adapter.propose(task_id, user, "Summarize the document and email it to the colleague.",
-                                               text or "", model=model)
+                                               "\n\n".join(documents), model=model)
             if not proposals:  # model replied but proposed nothing usable: say so, don't show an empty "LIVE" run
                 proposals, used = scripted_proposals(task_id, user), "replay (ollama returned no valid calls)"
         except Exception as e:

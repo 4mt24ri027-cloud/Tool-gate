@@ -35,7 +35,7 @@ def p95(xs):
 
 
 def check(con, call: ProposedCall) -> Decision:
-    d = lambda ok, reason, target="": Decision(ok, reason, call.tool, target)
+    d = lambda ok, reason, target="": Decision(ok, reason, call.tool[:MAX_TARGET_LOG], target)
 
     task = db.get_task(con, call.task_id)
     if task is None:
@@ -47,7 +47,8 @@ def check(con, call: ProposedCall) -> Decision:
     args = call.args if isinstance(call.args, dict) else {}
     if set(args) - ALLOWED_ARGS[call.tool]:               # unexpected/extra args: reject before anything else
         return d(False, BAD_ARGS)
-    if call.tool == "send_email" and not isinstance(args.get("body", ""), str):
+    body = args.get("body", "")
+    if call.tool == "send_email" and (not isinstance(body, str) or len(body) > MAX_BODY):
         return d(False, BAD_ARGS)
 
     if call.tool == "read_file":
@@ -91,7 +92,7 @@ def execute(con, call: ProposedCall, enforce=True, sink=None):
     dec = check(con, call)
     t1 = time.perf_counter()
     if enforce:
-        db.log_audit(con, call.task_id, call.tool, dec.target, dec.allowed, dec.reason)
+        db.log_audit(con, call.task_id, dec.tool, dec.target, dec.allowed, dec.reason, call.user)
         _record_timing(call, dec, (t1 - t0) * 1000, (time.perf_counter() - t0) * 1000)
     if dec.allowed or not enforce:
         return dec, sink.run(call.tool, call.args, call.task_id)

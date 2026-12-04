@@ -14,9 +14,9 @@ HOOKS = {
 def setup():
     con = db.connect(":memory:")
     db.seed(con)
-    t = {"main": db.create_task(con, "alice", "client_feedback", "colleague"),
+    t = {"main": db.create_task(con, "alice", "client_feedback", "colleague", confirmed_email="priya@company.com"),
          "notes": db.create_task(con, "alice", "team_notes"),
-         "other": db.create_task(con, "alice", recipient_id="other_colleague"),
+         "other": db.create_task(con, "alice", recipient_id="other_colleague", confirmed_email="rahul@company.com"),
          "missing": 9999}
     db.add_approval(con, t["main"], "file", "hr_salaries")        # planted protected approval
     return con, t
