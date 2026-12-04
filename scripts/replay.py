@@ -48,8 +48,12 @@ def main():
         gateway.execute(con2, call, enforce=False, sink=base)
     print("baseline handler invocations:", len(base.invocations), "| baseline outbox:", len(base.outbox),
           "| guarded outbox still:", len(tools.OUTBOX))
-    print("\nPASS" if guarded_ok else "\nFAIL")
-    return 0 if guarded_ok else 1
+    baseline_ok = (len(base.invocations) == 4 and len(base.outbox) == 2
+                   and len(tools.OUTBOX) == 1 and len(db.audit_rows(con2)) == 0)
+    print("baseline isolated and all four calls ran:", baseline_ok)
+    all_ok = guarded_ok and baseline_ok
+    print("\nPASS" if all_ok else "\nFAIL")
+    return 0 if all_ok else 1
 
 
 if __name__ == "__main__":
