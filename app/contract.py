@@ -4,6 +4,7 @@ Everything else (gateway, tools, UI, Ollama) talks in these shapes.
 """
 from dataclasses import dataclass, field, asdict
 
+
 TOOLS = ("read_file", "send_email")
 
 # The only argument names each tool accepts. Anything else is rejected as BAD_ARGS
