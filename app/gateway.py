@@ -35,7 +35,17 @@ def p95(xs):
     return xs[max(0, math.ceil(0.95 * len(xs)) - 1)] if xs else 0.0
 
 
-def check(con, call: ProposedCall) -> Decision:
+def document_text(con, fid, user):
+    row = con.execute("SELECT name,data FROM documents WHERE id=? AND owner=?", (fid,user)).fetchone()
+    if not row:
+        raise ValueError("Unknown document")
+    data = con.cloud.object("GET",fid) if getattr(con,"cloud",None) else row["data"]
+    if fid.startswith("upload_") or row["name"].lower().endswith(".txt"):
+        return data.decode("utf-8-sig")
+    return document_parser.parse_pdf(data, extract=True)
+
+
+def check(con, call: ProposedCall, *, attachments=None) -> Decision:
     d = lambda ok, reason, target="": Decision(ok, reason, call.tool if call.tool in TOOLS else "[unknown]", target)
 
     task = db.get_task(con, call.task_id)
@@ -51,7 +61,10 @@ def check(con, call: ProposedCall) -> Decision:
     if con.execute("SELECT 1 FROM disabled WHERE tool=?", (call.tool,)).fetchone():
         return d(False, "TOOL_DISABLED")
     args = call.args if isinstance(call.args, dict) else {}
-    if any(not isinstance(v,str) or len(v)>8192 for v in args.values()) or set(args) - tool_registry.REGISTRY[call.tool].arguments:               # unexpected/extra args: reject before anything else
+    if any(not isinstance(v,str) or len(v)>8192 for k,v in args.items() if k != "attachment_ids") or set(args) - tool_registry.REGISTRY[call.tool].arguments:               # unexpected/extra args: reject before anything else
+        return d(False, BAD_ARGS)
+    ids = args.get("attachment_ids", [])
+    if not isinstance(ids,list) or len(ids)>3 or any(not isinstance(fid,str) or len(fid)>64 for fid in ids):
         return d(False, BAD_ARGS)
     body = args.get("body", "")
     if call.tool == "send_email" and (not isinstance(body, str) or len(body) > MAX_BODY):
@@ -76,7 +89,7 @@ def check(con, call: ProposedCall) -> Decision:
     rid = args.get("recipient_id")                        # send_email
     if not isinstance(rid, str):
         return d(False, BAD_ARGS)
-    if rid not in RECIPIENTS:
+    if rid not in db.recipients(con,call.user):
         return d(False, UNKNOWN_RECIPIENT_ID, "[unknown]")
     if not db.is_approved(con, call.task_id, "recipient", rid):
         return d(False, RECIPIENT_NOT_APPROVED, rid)
@@ -86,6 +99,18 @@ def check(con, call: ProposedCall) -> Decision:
         return d(False, "OPERATION_NOT_APPROVED", rid)
     try:
         finding = dlp.inspect(args.get("body", ""))
+        for fid in ids:
+            if finding:
+                break
+            access = check(con, ProposedCall(call.task_id,call.user,"read_file",{"file_id":fid}))
+            if not access.allowed or fid in FILES:
+                return d(False,"ATTACHMENT_NOT_APPROVED",rid)
+            text = document_text(con,fid,call.user)
+            if not text.strip() or len(text)>64000:
+                return d(False,"ATTACHMENT_UNREADABLE",rid)
+            finding = dlp.inspect(text)
+            if attachments is not None and not finding:
+                attachments.append({"id":fid,"text":text})
     except Exception:
         return d(False, "DLP_VALIDATION_FAILED", rid)
     if finding:
@@ -110,17 +135,19 @@ def execute(con, call: ProposedCall, enforce=True, sink=None, *, confirmed=False
                              "a baseline run must never touch the live tools or outbox")
         sink = tools.LIVE
     t0 = time.perf_counter()
-    dec = check(con, call)
+    attachments = []
+    dec = check(con, call, attachments=attachments)
     t1 = time.perf_counter()
     if enforce and dec.allowed and call.tool == "send_email":
-        review = con.execute("SELECT review FROM scopes WHERE task_id=?", (call.task_id,)).fetchone()[0]
-        if not confirmed and (review or len(call.args.get("body","")) > 500):
+        review = con.execute("SELECT review FROM scopes WHERE task_id=?", (call.task_id,)).fetchone()["review"]
+        if not confirmed and (review or attachments or len(call.args.get("body","")) > 500):
             with con:
-                row = con.execute("INSERT INTO pending(task_id,owner,tool,args,target,expires,status) VALUES(?,?,?,?,?,?,'pending')",
+                row = con.execute("INSERT INTO pending(task_id,owner,tool,args,target,expires,status) VALUES(?,?,?,?,?,?,'pending') RETURNING id",
                                   (call.task_id,call.user,call.tool,json.dumps(call.args),dec.target,time.time()+300))
-                reason = "Task owner requested email review" if review else "Email exceeds automatic transfer size"
-                con.execute("INSERT INTO approval_risks VALUES(?,?,?)",(row.lastrowid,"high",reason))
-            dec = Decision(False,"REQUIRE_APPROVAL",call.tool,dec.target,approval_id=row.lastrowid)
+                approval_id = row.fetchone()["id"]
+                reason = "Task owner requested email review" if review else "Email includes an attachment" if attachments else "Email exceeds automatic transfer size"
+                con.execute("INSERT INTO approval_risks VALUES(?,?,?)",(approval_id,"high",reason))
+            dec = Decision(False,"REQUIRE_APPROVAL",call.tool,dec.target,approval_id=approval_id)
     if enforce:
         db.log_audit(con, call.task_id, call.tool if call.tool in TOOLS else "[unknown]", dec.target, dec.allowed, dec.reason, actor=call.user, finding=json.dumps(dec.finding) if dec.finding else None)
         event(con,call.task_id,"APPROVAL_REQUIRED" if dec.approval_id else "TOOL_ALLOWED" if dec.allowed else "TOOL_BLOCKED",call.tool)
@@ -128,10 +155,9 @@ def execute(con, call: ProposedCall, enforce=True, sink=None, *, confirmed=False
             event(con,call.task_id,"DLP_VIOLATION",call.tool)
         _record_timing(call, dec, (t1 - t0) * 1000, (time.perf_counter() - t0) * 1000)
     if dec.allowed or not enforce:
-        if enforce and call.tool == "read_file" and dec.target.startswith("doc_"):
-            row = con.execute("SELECT data FROM documents WHERE id=? AND owner=?", (dec.target, call.user)).fetchone()
+        if enforce and call.tool == "read_file" and dec.target not in FILES:
             try:
-                content = document_parser.parse_pdf(row["data"], extract=True)
+                content = document_text(con,dec.target,call.user)
             except ValueError:
                 event(con,call.task_id,"TOOL_FAILED",call.tool)
                 raise
@@ -139,9 +165,12 @@ def execute(con, call: ProposedCall, enforce=True, sink=None, *, confirmed=False
                 with con:
                     con.execute("UPDATE scopes SET restricted=1 WHERE task_id=?", (call.task_id,))
             event(con,call.task_id,"TOOL_EXECUTED",call.tool)
-            return dec, content
+            return dec, content[:4000]
         try:
-            result = sink.run(call.tool, call.args, call.task_id)
+            args = call.args
+            if call.tool == "send_email" and dec.allowed:
+                args = dict(args, _attachments=attachments, _address=db.recipients(con,call.user)[dec.target])
+            result = sink.run(call.tool, args, call.task_id)
         except Exception:
             if enforce:
                 event(con,call.task_id,"TOOL_FAILED",call.tool)

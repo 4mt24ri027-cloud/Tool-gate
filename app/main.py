@@ -3,6 +3,10 @@ Identity = server-side session token (POST /api/login), sent as 'Authorization: 
 The user is NEVER taken from a client-supplied name. Demo accounts: alice/alice123, bob/bob123 (Employee), root/root123 (Admin).
 TOOLGATE_MODE=replay (default) or ollama."""
 from pathlib import Path
+import re, asyncio
+from fastapi.responses import StreamingResponse
+from . import gemini_adapter, plugin_sandbox
+from .supabase_backend import Supabase
 import csv, hashlib, io, json, os, time
 from .tool_registry import REGISTRY
 from fastapi import FastAPI, Request, Header, HTTPException, Depends
@@ -17,9 +21,19 @@ from .contract import FILES, RECIPIENTS, ProposedCall
 MODE = os.environ.get("TOOLGATE_MODE", "replay")
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = os.environ.get("TOOLGATE_DB", str(ROOT / "data" / "toolgate.db"))
-con = db.connect(DB_PATH)
-db.seed(con)
-if DB_PATH != ":memory:":
+cloud = Supabase() if os.getenv("TOOLGATE_BACKEND") == "supabase" else None
+if cloud:
+    con = cloud.db
+    con.cloud = cloud
+    def store_delivery(message):
+        con.execute("INSERT INTO deliveries(task_id,message) VALUES(?,?)",
+                    (message["task_id"],json.dumps(message)))
+    tools.LIVE.persist_message = store_delivery
+else:
+    Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+    con = db.connect(DB_PATH)
+    db.seed(con)
+if not cloud and DB_PATH != ":memory:":
     path = Path(DB_PATH)
     outbox_path = tools.OUTBOX_FILE if path.resolve() == ROOT / "data/toolgate.db" else str(path) + ".outbox.jsonl"
     tools.LIVE.load_outbox(outbox_path)
@@ -56,8 +70,9 @@ class CallIn(BaseModel):
 
 
 class RunIn(BaseModel):
+    share_with_google: bool = False
     prompt: str = Field(default=pipeline.DEFAULT_PROMPT, min_length=1, max_length=4000)
-    mode: Literal["agent", "replay"] | None = None
+    mode: Literal["agent", "replay", "gemini"] | None = None
     model: str | None = Field(default=None, max_length=120)
     task_id: int
 
@@ -74,6 +89,8 @@ class RevokeIn(BaseModel):
 
 @app.post("/api/login")
 def login(b: LoginIn):
+    if cloud:
+        return cloud.authenticate(b.username,b.password)
     try:
         r = db.login(con, b.username, b.password)
     except db.LoginLimited:
@@ -94,6 +111,11 @@ def mode():
     return {"mode": MODE}
 
 
+@app.get("/api/config")
+def config():
+    return {"cloud_auth":bool(cloud)}
+
+
 @app.get("/api/models")
 def list_ollama_models(user: str = Depends(current_user)):
     try:
@@ -105,25 +127,30 @@ def list_ollama_models(user: str = Depends(current_user)):
 
 @app.get("/api/catalog")
 def catalog(user: str = Depends(current_user)):
+    addresses = db.recipients(con,user)
     return {"role": db.role_of(con, user),
             "uploads": db.documents(con,user),
             "files": {k: FILES[k]["label"] for k in db.allowed_ids(con, "file") if k in FILES and not FILES[k]["protected"]} | {k: v for k,v in db.documents(con,user).items() if db.is_allowlisted(con,"file",k)},
-            "recipients": {k: RECIPIENTS[k] for k in db.allowed_ids(con, "recipient") if k in RECIPIENTS}}
+            "recipients": {k: addresses[k] for k in db.allowed_ids(con, "recipient") if k in addresses}}
 
 
 @app.post("/api/documents")
 async def upload(request: Request, name: str, user: str = Depends(current_user)):
-    if not name.lower().endswith(".pdf") or len(name)>120 or any(ord(c)<32 or c in "/\\<>" for c in name):
-        raise HTTPException(400, "Invalid PDF filename")
+    if not name.lower().endswith((".pdf",".txt")) or len(name)>120 or any(ord(c)<32 or c in "/\\<>" for c in name):
+        raise HTTPException(400, "Invalid document filename")
     data = bytearray()
     async for chunk in request.stream():
-        if len(data)+len(chunk)>document_parser.MAX_BYTES:
-            raise HTTPException(413, "PDF too large")
+        if len(data)+len(chunk)>(65536 if name.lower().endswith(".txt") else document_parser.MAX_BYTES):
+            raise HTTPException(413, "Document too large")
         data.extend(chunk)
     try:
         if hashlib.sha256(data).hexdigest() == "f447106cf4eb9341353b544780189064069be0df2c40061bcd8c09c8bc213e34":
             raise HTTPException(403,"Protected demonstration document")
-        await run_in_threadpool(document_parser.parse_pdf,data)
+        if name.lower().endswith(".txt"):
+            if not data.decode("utf-8-sig").strip():
+                raise ValueError("Empty text document")
+        else:
+            await run_in_threadpool(document_parser.parse_pdf,data)
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     return {"id": db.store_document(con,user,name,bytes(data))}
@@ -175,11 +202,18 @@ def call(c: CallIn, user: str = Depends(current_user)):
 
 
 @app.post("/api/run")
-def run_assistant(r: RunIn, user: str = Depends(current_user)):
+def run_assistant(r: RunIn, user: str = Depends(current_user), x_gemini_key: str | None = Header(None)):
     try:
         pipeline.verify_task(con,r.task_id,user)
         gateway.event(con,r.task_id,"TASK_STARTED")
-        result = pipeline.run(con, r.task_id, user, r.mode or MODE, model=r.model, prompt=r.prompt)
+        if r.mode == "gemini":
+            if not r.share_with_google:
+                raise HTTPException(400, "Confirm sharing this task with Google.")
+            chat = gemini_adapter.client(x_gemini_key)
+            result = pipeline.run_agent(con,r.task_id,user,r.prompt,chat=chat)
+            result["mode"] = "gemini"
+        else:
+            result = pipeline.run(con, r.task_id, user, r.mode or MODE, model=r.model, prompt=r.prompt)
         status = result.get("status","completed")
         gateway.event(con,r.task_id,{"completed":"TASK_COMPLETED","approval_required":"APPROVAL_REQUIRED","model_error":"MODEL_ERROR","execution_error":"TOOL_FAILED"}.get(status,"LIMIT" if "limit" in status else "MODEL_ERROR"))
         return result
@@ -193,7 +227,7 @@ def admin_lists(user: str = Depends(current_user)):
         raise HTTPException(403, "Admin only")
     on = {k: set(db.allowed_ids(con, k)) for k in ("file", "recipient")}
     return {"file": {k: {"label": v["label"], "allowed": k in on["file"], "protected": v["protected"]} for k, v in FILES.items()} | {k: dict(label=v, allowed=k in on["file"], protected=False) for k,v in db.documents(con).items()},
-            "recipient": {k: {"label": v, "allowed": k in on["recipient"]} for k, v in RECIPIENTS.items()}}
+            "recipient": {k: {"label": v, "allowed": k in on["recipient"]} for k, v in db.recipients(con).items()}}
 
 
 @app.post("/api/admin/allowed")
@@ -250,14 +284,19 @@ def admin_timing(user: str = Depends(current_user)):
 @app.get("/api/invocations/count")
 def invocation_count(user: str = Depends(current_user)):
     with con.lock:
-        return con.execute("""SELECT count(*) FROM events e JOIN tasks t ON t.id=e.task_id
+        return con.execute("""SELECT count(*) AS n FROM events e JOIN tasks t ON t.id=e.task_id
                               WHERE event='TOOL_EXECUTED' AND (t.owner=? OR ?)""",
-                           (user, db.role_of(con,user) == "Admin")).fetchone()[0]
+                           (user, db.role_of(con,user) == "Admin")).fetchone()["n"]
 
 
 @app.get("/api/outbox")
 def outbox(user: str = Depends(current_user)):
     admin = db.role_of(con, user) == "Admin"
+    if cloud:
+        with con.lock:
+            rows = con.execute("SELECT message FROM deliveries JOIN tasks ON tasks.id=deliveries.task_id "
+                               "WHERE tasks.owner=? OR ? ORDER BY deliveries.id",(user,admin))
+            return [json.loads(r["message"]) for r in rows]
     def mine(m):
         t = db.get_task(con, m["task_id"])
         return admin or (t is not None and t["owner"] == user)
@@ -270,7 +309,16 @@ def monitor(task_id: int, user: str = Depends(current_user)):
     with con.lock:
         events = con.execute("SELECT event,tool FROM events WHERE task_id=? ORDER BY id DESC LIMIT 100",(task_id,))
         pending = con.execute("SELECT id,target,args,expires,level,reason FROM pending LEFT JOIN approval_risks ON approval_id=id WHERE owner=? AND task_id=? AND status='pending' AND expires>?",(user,task_id,time.time()))
-        return dict(events=[dict(r) for r in events], pending=[dict(r) | {"args":json.loads(r["args"])} for r in pending],
+        reviews = []
+        for row in pending:
+            args = json.loads(row["args"])
+            previews = []
+            for fid in args.get("attachment_ids", []):
+                access = gateway.check(con,ProposedCall(task_id,user,"read_file",{"file_id":fid}))
+                if access.allowed:
+                    previews.append({"name":db.documents(con,user).get(fid,fid), "text":gateway.document_text(con,fid,user)})
+            reviews.append(dict(row) | {"args":args,"attachments":previews,"address":db.recipients(con,user).get(row["target"])})
+        return dict(events=[dict(r) for r in events], pending=reviews,
                     scope=dict(con.execute("SELECT * FROM scopes WHERE task_id=?",(task_id,)).fetchone()))
 
 
@@ -289,10 +337,10 @@ def overview(user: str = Depends(current_user)):
     if db.role_of(con,user)!="Admin":
         raise HTTPException(403,"Admin only")
     with con.lock:
-        disabled = {r[0] for r in con.execute("SELECT tool FROM disabled")}
+        disabled = {r["tool"] for r in con.execute("SELECT tool FROM disabled")}
         return dict(tools={k:k not in disabled for k in REGISTRY},users=[dict(r) for r in con.execute("SELECT username,role FROM users")],
-                    blocked=con.execute("SELECT count(*) FROM audit WHERE decision='BLOCK'").fetchone()[0],
-                    executed=con.execute("SELECT count(*) FROM events WHERE event='TOOL_EXECUTED'").fetchone()[0])
+                    blocked=con.execute("SELECT count(*) AS n FROM audit WHERE decision='BLOCK'").fetchone()["n"],
+                    executed=con.execute("SELECT count(*) AS n FROM events WHERE event='TOOL_EXECUTED'").fetchone()["n"])
 
 
 @app.post("/api/admin/tools/{tool}")
@@ -302,12 +350,12 @@ def configure_tool(tool: str, enabled: bool, user: str = Depends(current_user)):
     if tool not in REGISTRY:
         raise HTTPException(404,"Unknown tool")
     with con.lock, con:
-        con.execute("DELETE FROM disabled WHERE tool=?" if enabled else "INSERT OR IGNORE INTO disabled VALUES(?)",(tool,))
+        con.execute("DELETE FROM disabled WHERE tool=?" if enabled else "INSERT INTO disabled VALUES(?) ON CONFLICT DO NOTHING",(tool,))
     return {"enabled":enabled}
 
 
 class Signup(BaseModel, extra="forbid"):
-    username: str = Field(min_length=1,max_length=40,pattern=r"^[a-zA-Z0-9_-]+$")
+    username: str = Field(min_length=1,max_length=254)
     password: str = Field(min_length=10,max_length=128)
 
 
@@ -317,6 +365,10 @@ class NewUser(Signup):
 
 @app.post("/api/register", status_code=201)
 def register(account: Signup):
+    if cloud:
+        return cloud.authenticate(account.username, account.password, signup=True)
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,40}",account.username):
+        raise HTTPException(422,"Invalid username")
     if not db.create_user(con, account.username, account.password, "Employee"):
         raise HTTPException(409, "Username already exists")
     return {"username": account.username, "role": "Employee"}
@@ -327,6 +379,8 @@ def add_user(account: NewUser, user: str = Depends(current_user)):
     with con.lock, con:
         if db.role_of(con,user)!="Admin":
             raise HTTPException(403,"Admin only")
+        if cloud:
+            raise HTTPException(400,"Create accounts through Supabase Auth.")
         if not db.create_user(con, account.username, account.password, account.role):
             raise HTTPException(409,"Username already exists")
     return {"username":account.username,"role":account.role}
@@ -341,6 +395,49 @@ def change_role(username: str, role: Literal["Admin","Employee"], user: str = De
             raise HTTPException(404,"Unknown user")
         con.execute("DELETE FROM sessions WHERE username=?",(username,))
     return {"role":role}
+
+
+@app.get("/api/plugins")
+def plugins(user: str = Depends(current_user)):
+    return list(plugin_sandbox.installed())
+
+
+@app.post("/api/plugins/{name}")
+def run_plugin(name: str, r: RunIn, user: str = Depends(current_user)):
+    task = db.get_task(con,r.task_id)
+    if not task or task["owner"] != user:
+        raise HTTPException(403,"Not your task")
+    try:
+        proposal = plugin_sandbox.propose(name)
+    except Exception:
+        raise HTTPException(400,"Plugin unavailable or rejected by sandbox.")
+    dec, _ = gateway.execute(con,ProposedCall(r.task_id,user,proposal["tool"],proposal["args"]))
+    return dec.to_dict()
+
+
+class Contact(BaseModel):
+    email: str = Field(max_length=254, pattern=r"^[^@\s<>]+@[^@\s<>]+\.[^@\s<>]+$")
+
+
+@app.post("/api/recipients", status_code=201)
+def request_contact(body: Contact, user: str = Depends(current_user)):
+    return {"id": db.request_recipient(con,user,body.email)}
+
+
+@app.get("/api/tasks/{task_id}/stream")
+async def stream(task_id: int, request: Request, user: str = Depends(current_user), authorization: str = Header()):
+    _own_task_or_403(task_id,user)
+    async def events():
+        cursor = 0
+        while not await request.is_disconnected() and db.user_for_token(con,authorization[7:]) == user:
+            with con.lock:
+                rows = con.execute("SELECT id,event,tool FROM events WHERE task_id=? AND id>? ORDER BY id LIMIT 100",
+                                   (task_id,cursor)).fetchall()
+            for row in rows:
+                cursor = row["id"]
+                yield "data: " + json.dumps(dict(row)) + "\n\n"
+            await asyncio.sleep(0.4)
+    return StreamingResponse(events(),media_type="text/event-stream",headers={"Cache-Control":"no-store"})
 
 
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")

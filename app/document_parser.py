@@ -30,7 +30,7 @@ def _parse_with_poppler(data, extract=False):
                 raise ValueError("Encrypted PDF")
             if extract:
                 run(["pdftotext", "-enc", "UTF-8", str(source), str(output)], subprocess.DEVNULL)
-                return output.read_text(encoding="utf-8")[:4000]
+                return output.read_text(encoding="utf-8")
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValueError("Unreadable PDF or parser unavailable") from exc
 
@@ -46,7 +46,7 @@ def _parse_with_pypdf(data, extract=False):
             raise ValueError("Invalid page count")
         if extract:
             text = "\n".join(page.extract_text() or "" for page in reader.pages)
-            return text[:4000]
+            return text
     except ValueError:
         raise
     except Exception as exc:

@@ -11,7 +11,7 @@ TOOLS = ("read_file", "send_email")
 # (the assistant must not smuggle in paths, raw addresses, cc/bcc, or other extras).
 ALLOWED_ARGS = {
     "read_file":  {"file_id"},
-    "send_email": {"recipient_id", "body"},
+    "send_email": {"recipient_id", "body", "attachment_ids"},
 }
 MAX_BODY = 2000
 MAX_TARGET_LOG = 64   # unknown ids are model-supplied text: cap what we echo into decisions / audit

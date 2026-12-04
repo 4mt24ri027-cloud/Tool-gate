@@ -10,6 +10,7 @@ from .contract import FILES, RECIPIENTS
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, role TEXT NOT NULL, pw_salt TEXT, pw_hash TEXT);
+CREATE TABLE IF NOT EXISTS contacts(id TEXT PRIMARY KEY,owner TEXT NOT NULL,email TEXT NOT NULL,UNIQUE(owner,email));
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, username TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS login_failures(username TEXT PRIMARY KEY, attempts INTEGER, since REAL);
 CREATE TABLE IF NOT EXISTS confirmations(task_id INTEGER PRIMARY KEY, recipient_id TEXT, email TEXT, confirmed_at REAL);
@@ -57,6 +58,11 @@ def connect(path=":memory:"):
     con = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    # Earlier personal workspaces stored extracted text, including text from PDFs.
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='uploads'").fetchone():
+        with con:
+            con.execute("""INSERT OR IGNORE INTO documents(id,owner,name,data)
+                           SELECT id,owner,label,CAST(content AS BLOB) FROM uploads""")
     if "finding" not in {r["name"] for r in con.execute("PRAGMA table_info(audit)") }:
         con.execute("ALTER TABLE audit ADD COLUMN finding TEXT")
     with con:
@@ -167,7 +173,7 @@ def set_allowed(con, actor, kind, ids):
         raise PermissionError("only Admin can change allowed lists")
     if kind not in ("file", "recipient"):
         raise ValueError("kind must be file or recipient")
-    catalog = set(FILES) | set(documents(con)) if kind == "file" else RECIPIENTS
+    catalog = set(FILES) | set(documents(con)) if kind == "file" else recipients(con)
     targets = set(ids)
     if kind == "file" and any(FILES.get(i, {}).get("protected") for i in targets):
         raise ValueError("protected files cannot be allowed")
@@ -183,7 +189,7 @@ def set_allowed(con, actor, kind, ids):
 @_serialized
 def add_approval(con, task_id, kind, target_id):
     """Raw insert. create_task is the normal path; tests use this to plant a protected file."""
-    con.execute("INSERT OR IGNORE INTO approvals VALUES(?,?,?)", (task_id, kind, target_id))
+    con.execute("INSERT INTO approvals VALUES(?,?,?) ON CONFLICT DO NOTHING", (task_id, kind, target_id))
     con.commit()
 
 
@@ -194,20 +200,20 @@ def create_task(con, owner, file_id=None, recipient_id=None, confirmed_email=Non
         con.execute("BEGIN IMMEDIATE")
         if role_of(con, owner) is None:
             raise PermissionError("unknown user")
-        if file_id and file_id.startswith("doc_") and file_id not in documents(con, owner):
+        if file_id and file_id not in FILES and file_id not in documents(con, owner):
             raise PermissionError("Unknown document")
         if file_id and FILES.get(file_id, {}).get("protected"):
             raise PermissionError("protected file")
-        if recipient_id and (not confirmed_email or confirmed_email != RECIPIENTS.get(recipient_id)):
+        if recipient_id and (not confirmed_email or confirmed_email != recipients(con, owner).get(recipient_id)):
             raise PermissionError("confirm the exact recipient email for this task")
         if file_id and not is_allowlisted(con, "file", file_id):
             raise PermissionError(f"file {file_id} not in allowed list")
         if recipient_id and not is_allowlisted(con, "recipient", recipient_id):
             raise PermissionError(f"recipient {recipient_id} not in allowed list")
-        tid = con.execute("INSERT INTO tasks(owner) VALUES(?)", (owner,)).lastrowid
+        tid = con.execute("INSERT INTO tasks(owner) VALUES(?) RETURNING id", (owner,)).fetchone()["id"]
         can_read = bool(file_id) and (operations is None or "read_file" in operations)
         can_send = bool(recipient_id) and (operations is None or "send_email" in operations)
-        con.execute("INSERT INTO scopes VALUES(?,?,?,?,?,0)", (tid,time.time()+ttl,can_read,can_send,review))
+        con.execute("INSERT INTO scopes VALUES(?,?,?,?,?,0)", (tid,time.time()+ttl,int(can_read),int(can_send),int(review)))
         if file_id:
             con.execute("INSERT INTO approvals VALUES(?,?,?)", (tid, "file", file_id))
         if recipient_id:
@@ -243,7 +249,7 @@ def tasks_for(con, user):
 def is_approved(con, task_id, kind, target_id):
     if kind == "recipient" and not con.execute(
         "SELECT 1 FROM confirmations WHERE task_id=? AND recipient_id=? AND email=?",
-        (task_id, target_id, RECIPIENTS.get(target_id))
+        (task_id, target_id, recipients(con).get(target_id))
     ).fetchone():
         return False
     return con.execute("SELECT 1 FROM approvals WHERE task_id=? AND kind=? AND target_id=?",
@@ -294,6 +300,29 @@ def documents(con, user=None):
 @_serialized
 def store_document(con, user, name, data):
     fid = "doc_" + secrets.token_hex(12)
-    with con:
-        con.execute("INSERT INTO documents VALUES(?,?,?,?)", (fid, user, name, data))
+    cloud = getattr(con, "cloud", None)
+    if cloud:
+        cloud.object("POST", fid, data)
+    try:
+        with con:
+            con.execute("INSERT INTO documents VALUES(?,?,?,?)", (fid, user, name, b"" if cloud else data))
+    except Exception:
+        if cloud:
+            cloud.object("DELETE", fid)
+        raise
     return fid
+
+
+@_serialized
+def recipients(con, owner=None):
+    sql = "SELECT id,email FROM contacts"
+    rows = con.execute(sql) if owner is None else con.execute(sql + " WHERE owner=?", (owner,))
+    return RECIPIENTS | {row["id"]: row["email"] for row in rows}
+
+
+@_serialized
+def request_recipient(con, owner, email):
+    with con:
+        con.execute("INSERT INTO contacts VALUES(?,?,?) ON CONFLICT(owner,email) DO NOTHING",
+                    ("contact_" + secrets.token_hex(12), owner, email))
+        return con.execute("SELECT id FROM contacts WHERE owner=? AND email=?", (owner,email)).fetchone()["id"]

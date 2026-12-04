@@ -44,13 +44,23 @@ function checkRow(name, value, label, checked) {
 
 /* ---------- login ---------- */
 let registering = false;
-const loginHint = $("authHint").textContent;
+let cloudAuth = false;
+let loginHint = $("authHint").textContent;
 
+request({method:"GET",url:"/api/config"}).then(config => {
+  cloudAuth = config.cloud_auth;
+  if (cloudAuth) {
+    document.querySelector('label[for="u"]').textContent = "Email";
+    $("u").type = "email";
+    loginHint = "Use your email and password to sign in.";
+    setAuthMode(registering);
+  }
+}).catch(showError);
 function setAuthMode(signup) {
   registering = signup;
   $("authTitle").textContent = $("loginBtn").textContent = signup ? "Create account" : "Sign in";
   $("authSwitch").textContent = signup ? "Back to sign in" : "Create account";
-  $("authHint").textContent = signup ? "Choose a username using letters, numbers, underscores or hyphens (up to 40 characters) and a password of 10–128 characters." : loginHint;
+  $("authHint").textContent = signup && cloudAuth ? "Enter your email and a password of at least 10 characters." : signup ? "Choose a username using letters, numbers, underscores or hyphens (up to 40 characters) and a password of 10–128 characters." : loginHint;
   $("p").autocomplete = signup ? "new-password" : "current-password";
   $("p").value = $("loginError").textContent = "";
 }
@@ -64,13 +74,13 @@ async function doLogin() {
   try {
     const credentials = {username:$("u").value.trim(),password:$("p").value};
     if (registering) {
-      if (!/^[a-zA-Z0-9_-]{1,40}$/.test(credentials.username) ||
+      if ((!cloudAuth && !/^[a-zA-Z0-9_-]{1,40}$/.test(credentials.username)) ||
           credentials.password.length < 10 || credentials.password.length > 128) {
         throw Error("Check the username and password requirements below the buttons.");
       }
-      await request({method:"POST",url:"/api/register"}, credentials);
+      const signup = await request({method:"POST",url:"/api/register"}, credentials);
       setAuthMode(false);
-      $("authHint").textContent = "Account created. Enter your password to sign in.";
+      $("authHint").textContent = signup.confirmation_required ? "Check your email to confirm your account, then sign in." : "Account created. Enter your password to sign in.";
       $("p").focus();
       return;
     }
@@ -83,6 +93,8 @@ async function doLogin() {
   finally { $("loginBtn").disabled = $("authSwitch").disabled = false; }
 }
 function signOut() {
+  $("googleKey").value = $("contactEmail").value = $("contactStatus").textContent = "";
+  $("googleShare").checked=false;
   stopTimeline();
   $("liveEvents").replaceChildren(); $("reviewRows").replaceChildren(); $("reviewCard").hidden=true;
 
@@ -113,6 +125,7 @@ const views = {
   policy: ["Admin policies","Choose which documents and recipients can be approved for tasks."]
 };
 function resetApproval() {
+  stopTimeline();
   S.taskId = null;
   $("taskInfo").textContent = $("summary").textContent = "";
   $("alert").className = "hidden";
@@ -143,11 +156,12 @@ async function navigate(view, sampleLoaded=false) {
   await refreshReviews();
 }
 function resetEngines() {
-  $("engine").replaceChildren(new Option("Local Ollama","agent"));
+  $("engine").replaceChildren(new Option("Local Ollama","agent"),new Option("Google Gemini","gemini"));
   if(S.view==="demo"){ $("engine").add(new Option("Scripted security demo","replay")); $("engine").value="replay"; }
   syncModelPicker();
 }
 function syncModelPicker() {
+  $("googleSettings").hidden = $("engine").value !== "gemini";
   const isAgent = $("engine").value === "agent";
   $("modelSelect").classList.toggle("hidden", !isAgent);
   $("modelLabel").classList.toggle("hidden", !isAgent);
@@ -177,11 +191,16 @@ $("brief").oninput = () => {resetApproval();updateCreateEnabled();};
 /* ---------- catalog and task approval ---------- */
 async function loadCatalog() {
   S.catalog = await request(API.catalog);
-  await loadModels();
+  if (!S.sampleLoaded) {
+    S.catalog.files = Object.fromEntries(Object.entries(S.catalog.files).filter(([id]) => id in S.catalog.uploads));
+    S.catalog.recipients = Object.fromEntries(Object.entries(S.catalog.recipients).filter(([id]) => id.startsWith("contact_")));
+  }
+  if (S.view === "workspace" || S.sampleLoaded) await loadModels();
   if (S.view === "workspace") {
     const hasUploads = Object.keys(S.catalog.uploads || {}).length > 0;
     const hasFiles = Object.keys(S.catalog.files || {}).length > 0;
-    $("welcome").hidden = hasUploads;
+    $("welcome").hidden = hasFiles;
+    if (hasUploads && !hasFiles) $("uploadStatus").textContent = "Your document is awaiting Admin approval.";
     $("taskView").hidden = !hasFiles;
   }
   const fc = $("fileChecks");
@@ -272,6 +291,7 @@ async function createTask() {
   try {
     const d = await request(API.tasks, { review_email:true, file_id, recipient_id: r ? r.id : null, confirmed_email: r ? $("emailConfirm").value.trim() : null });
     S.taskId = d.task_id;
+    startTimeline();
     $("taskInfo").textContent = "Task " + S.taskId + " approved: " + ($("scopeDoc").textContent) + (r ? " + email to " + r.email : "");
     $("runBtn").disabled = false; $("tryBtn").disabled = false;
   } catch (e) { showError(e); }
@@ -297,7 +317,7 @@ function reasonText(code) {
 }
 function setMode(mode) {
   if (!mode) return; const m = $("mode"), replay = mode.startsWith("replay");
-  m.textContent = replay ? "Replay mode (scripted calls)" : "Local Ollama";
+  m.textContent = replay ? "Replay mode (scripted calls)" : mode === "gemini" ? "Google Gemini" : "Local Ollama";
   m.className = "badge " + (replay ? "replay" : "live");
 }
 function describe(tool, target) { return (tool === "read_file" ? "Read file " : "Email to ") + target; }
@@ -309,7 +329,11 @@ async function runAssistant() {
     const model = mode === "agent" ? ($("modelSelect").value || null) : null;
     const selectedFile = document.querySelector("input[name=file]:checked");
     if (!selectedFile) { throw new Error("Select a document first."); }
-    const d=await request(API.run,{task_id:S.taskId,mode,model,prompt:$("brief").value+"\nSelected document ID: "+selectedFile.value});
+    const google = mode === "gemini";
+    if (google && !$("googleShare").checked) throw Error("Confirm sharing with Google for this run.");
+    const headers = google && $("googleKey").value ? {"X-Gemini-Key": $("googleKey").value.trim()} : {};
+    $("googleShare").checked = false;
+    const d=await request(API.run,{task_id:S.taskId,mode,model,share_with_google:google,prompt:$("brief").value+"\nSelected document ID: "+selectedFile.value},headers);
     setMode(d.mode);
     $("summary").textContent=d.response||"";
     $("modelStatus").textContent=d.error||d.status||(d.mode==="replay"?"Completed scripted replay":"");
@@ -381,7 +405,8 @@ async function refreshReviews() {
   $("liveEvents").replaceChildren(...monitor.events.map(e=>el("li",e.event+" "+e.tool)));
   const box=$("reviewRows");box.replaceChildren();$("reviewCard").hidden=!monitor.pending.length;
   for(const r of monitor.pending){
-    const panel=el("section");panel.append(el("strong","Send to "+(S.catalog.recipients[r.target]||r.target)),el("p",r.reason),el("pre",r.args.body));
+    const panel=el("section");panel.append(el("strong","Send to "+(r.address||r.target)),el("p",r.reason),el("pre",r.args.body));
+    for (const attachment of r.attachments || []) panel.append(el("strong",attachment.name+" (text attachment)"),el("pre",attachment.text));
     for(const [label,choice] of [["Approve send","approve"],["Deny","reject"]]){
       const btn=el("button",label);btn.onclick=async()=>{
         try {const d=await request({method:"POST",url:"/api/approvals/"+r.id+"/"+choice});
@@ -391,13 +416,33 @@ async function refreshReviews() {
     }box.append(panel);
   }
 }
-let poll;
-function stopTimeline(){clearInterval(poll);}
-function startTimeline(){stopTimeline();poll=setInterval(()=>{if(S.token&&S.taskId)refreshReviews().catch(()=>{})},1500);}
+let timelineController;
+function stopTimeline() { timelineController?.abort(); }
+async function startTimeline() {
+  stopTimeline();
+  if (!S.taskId) return;
+  const controller = timelineController = new AbortController();
+  try {
+    const res = await fetch("/api/tasks/"+S.taskId+"/stream", {signal:controller.signal,headers:{Authorization:"Bearer "+S.token}});
+    if (!res.ok) throw Error("Live timeline unavailable.");
+    const reader = res.body.getReader();
+    while (!controller.signal.aborted) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      await refreshReviews();
+    }
+  } catch(e) { if (!controller.signal.aborted) showError(e); }
+}
+$("addContact").onclick = async () => {
+  try {
+    await request({method:"POST",url:"/api/recipients"},{email:$("contactEmail").value.trim()});
+    $("contactStatus").textContent = "Recipient requested. Refresh after your Admin approves it.";
+  } catch(e) { showError(e); }
+};
 $("uploadBtn").onclick = async () => {
   const file = $("uploadFile").files[0];
   const status = $("uploadStatus");
-  if (!file || !/\.pdf$/i.test(file.name) || file.size>2097152) { status.textContent = "Choose a PDF up to 2 MiB."; return; }
+  if (!file || !/\.(pdf|txt)$/i.test(file.name) || file.size>2097152) { status.textContent = "Choose a PDF up to 2 MiB or UTF-8 text up to 64 KiB."; return; }
   $("uploadBtn").disabled = true;
   try {
     const res = await fetch("/api/documents?name=" + encodeURIComponent(file.name), {

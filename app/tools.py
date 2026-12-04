@@ -17,6 +17,7 @@ class Sink:
         self.invocations = []      # [{"tool","target","task_id"}]  one entry each time a handler really runs
         self.outbox = []           # [{"task_id","to","body"}]
         self.outbox_file = outbox_file
+        self.persist_message = None
 
     def load_outbox(self, path):
         self.outbox_file = path
@@ -35,7 +36,7 @@ class Sink:
         if tool == "read_file":
             return self._read(args.get("file_id"), task_id)
         if tool == "send_email":
-            return self._send(args.get("recipient_id"), args.get("body", ""), task_id)
+            return self._send(args.get("recipient_id"), args.get("body", ""), task_id, args.get("_address"), args.get("_attachments"))
         return None
 
     def _read(self, fid, task_id):
@@ -48,11 +49,16 @@ class Sink:
                 return f.read()
         return f"[mock contents of {FILES[fid]['label']}]"
 
-    def _send(self, rid, body, task_id):
-        if not isinstance(rid, str) or rid not in RECIPIENTS:
+    def _send(self, rid, body, task_id, address=None, attachments=None):
+        if not isinstance(rid, str) or (not address and rid not in RECIPIENTS):
             return None
         self.invocations.append({"tool": "send_email", "target": rid, "task_id": task_id})
-        msg = {"task_id": task_id, "to": RECIPIENTS[rid], "body": body}
+        msg = {"task_id": task_id, "to": address or RECIPIENTS[rid], "body": body}
+        if attachments:
+            msg["attachments"] = attachments
+        if self.persist_message:
+            self.persist_message(msg)
+            return "sent"
         if self.outbox_file:
             with open(self.outbox_file, "a", encoding="utf-8") as f:
                 f.write(json.dumps(msg) + "\n")

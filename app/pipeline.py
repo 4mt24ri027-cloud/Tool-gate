@@ -130,13 +130,14 @@ def run_agent(
     task_id,
     user,
     prompt,
-    model=None
+    model=None, chat=None
 ):
 
     verify_task(con, task_id, user)
 
     messages = build_messages(prompt)
     messages[0]["content"] += " Task document IDs: " + json.dumps(db.approved_ids(con, task_id, "file"))
+    messages[0]["content"] += " Task recipient IDs: " + json.dumps(db.approved_ids(con, task_id, "recipient"))
     seen = set()
 
     steps = []
@@ -159,7 +160,7 @@ def run_agent(
 
         try:
 
-            message = ollama_adapter.native_chat(
+            message = (chat or ollama_adapter.native_chat)(
                 messages,
                 model=model
             )
