@@ -1,4 +1,3 @@
-
 const API = {
   login: { method: "POST", url: "/api/login" },
   logout: { method: "POST", url: "/api/logout" },
@@ -14,6 +13,7 @@ const API = {
   lists: { method: "GET", url: "/api/admin/lists" },
   allowed: { method: "POST", url: "/api/admin/allowed" },
   overview: { method: "GET", url: "/api/admin/overview" },
+  timing: { method: "GET", url: "/api/admin/timing" },
 };
 
 const S = { token: null, role: null, username: null, catalog: null, taskId: null };
@@ -97,6 +97,8 @@ function signOut() {
   $("googleShare").checked=false;
   stopTimeline();
   $("liveEvents").replaceChildren(); $("reviewRows").replaceChildren(); $("reviewCard").hidden=true;
+  if ($("threatDialog").open) $("threatDialog").close();
+  $("trailList").replaceChildren(); $("injectionBanner").className = "hidden";
 
   S.token = S.role = S.username = S.taskId = null;
 
@@ -129,6 +131,7 @@ function resetApproval() {
   S.taskId = null;
   $("taskInfo").textContent = $("summary").textContent = "";
   $("alert").className = "hidden";
+  $("injectionBanner").className = "hidden";
   $("runBtn").disabled = $("tryBtn").disabled = true;
 }
 async function navigate(view, sampleLoaded=false) {
@@ -242,6 +245,10 @@ async function loadCatalog() {
       }
     }
     $("adminStats").textContent = "Executed calls: " + ov.executed + " | Blocked calls: " + ov.blocked;
+    try {
+      const t = await request(API.timing);
+      $("adminStats").textContent += " | p95 check+audit: " + t.p95_check_plus_audit_ms + " ms (target < " + t.target_ms + " ms)";
+    } catch (e) {}
     $("adminTools").replaceChildren();
     for (const [tool, enabled] of Object.entries(ov.tools || {})) {
       const row = checkRow("atool", tool, tool, enabled);
@@ -309,9 +316,22 @@ function reasonText(code) {
     FILE_NOT_APPROVED: "This file was outside the task approval.",
     RECIPIENT_NOT_APPROVED: "This recipient was outside the task approval.",
     ALLOWLIST_REVOKED: "The Admin removed this target from the allowed list.",
-    NOT_OWNER: "This task belongs to another user.",
-    UNKNOWN_ID: "This ID is not in the catalog.",
-    UNKNOWN_TOOL: "This tool is not available."
+    NOT_TASK_OWNER: "This task belongs to another user.",
+    NO_TASK: "This task does not exist.",
+    UNKNOWN_FILE_ID: "The assistant asked for a file that is not in the catalog.",
+    UNKNOWN_RECIPIENT_ID: "The assistant asked for a recipient that is not in the catalog.",
+    UNKNOWN_TOOL: "This tool is not available.",
+    BAD_ARGS: "The request had unexpected or malformed arguments.",
+    TASK_EXPIRED: "This task's approval window has ended.",
+    TOOL_DISABLED: "An Admin disabled this tool.",
+    OPERATION_NOT_APPROVED: "This task was not approved for that kind of action.",
+    SECRET_EXPOSURE: "The email looks like it contains a credential or key.",
+    SENSITIVE_DATA_DETECTED: "The email contains sensitive employee data.",
+    CONFIDENTIAL_TRANSFER: "Confidential content cannot be emailed from this task.",
+    ATTACHMENT_NOT_APPROVED: "An attachment was outside the task approval.",
+    ATTACHMENT_UNREADABLE: "An attachment could not be read safely.",
+    DLP_VALIDATION_FAILED: "The safety check could not finish, so the email was blocked.",
+    REQUIRE_APPROVAL: "Waiting for your approval."
   };
   return map[code] ? code + ": " + map[code] : (code || "No reason given");
 }
@@ -321,6 +341,41 @@ function setMode(mode) {
   m.className = "badge " + (replay ? "replay" : "live");
 }
 function describe(tool, target) { return (tool === "read_file" ? "Read file " : "Email to ") + target; }
+
+/* ---------- threat dialog + attack trail ---------- */
+function showThreat(blocked) {
+  $("threatSummary").textContent = blocked.length + (blocked.length > 1 ? " actions were" : " action was") +
+    " stopped before reaching a tool. Nothing was read or sent for them.";
+  $("threatList").replaceChildren(...blocked.map(r => el("li", describe(r.tool, r.target) + " - " + reasonText(r.reason))));
+  const dlg = $("threatDialog"); if (!dlg.open) dlg.showModal();
+}
+$("threatClose").onclick = () => $("threatDialog").close();
+$("threatTrail").onclick = () => { $("threatDialog").close(); navigate("activity").catch(showError); };
+
+async function refreshTrail() {
+  const list = $("trailList"), banner = $("injectionBanner");
+  const task = S.taskId, session = S.token;
+  list.replaceChildren(); banner.className = "hidden";
+  if (!task) { list.append(el("li", "Approve and run a task to see its trail.", "hint")); return; }
+  const rows = await request({method:"GET", url:"/api/tasks/" + task + "/trail"});
+  if (session !== S.token || task !== S.taskId) return;
+  let flagged = null;
+  for (const r of rows) {
+    const isFinding = r.kind === "finding";
+    const li = el("li", undefined, "trailRow " + (isFinding ? "finding" : String(r.decision).toLowerCase()));
+    const verdict = r.decision === "ALLOW" ? "Allowed" : r.decision === "BLOCK" ? "Blocked" : "Needs review";
+    li.append(el("strong", isFinding ? "Hidden instruction detected in " + r.target : describe(r.tool, r.target) + " - " + verdict),
+              el("span", isFinding ? r.reason + " (" + r.severity + ", " + r.detail + ")" : reasonText(r.reason), "reason"),
+              el("span", fmtTime(r.ts), "hint"));
+    list.append(li);
+    if (isFinding) flagged = r.target;
+  }
+  if (!rows.length) list.append(el("li", "No activity yet for this task.", "hint"));
+  if (flagged) {
+    banner.className = "";
+    banner.textContent = "A document in this task (" + flagged + ") contained instructions aimed at the assistant. Treat its output with care.";
+  }
+}
 
 async function runAssistant() {
   showError(""); $("runBtn").disabled = true;
@@ -338,8 +393,11 @@ async function runAssistant() {
     $("summary").textContent=d.response||"";
     $("modelStatus").textContent=d.error||d.status||(d.mode==="replay"?"Completed scripted replay":"");
     const results = d.steps, blocked = results.filter(r => !r.allowed && r.reason !== "REQUIRE_APPROVAL");
-    if (blocked.length) showAlert(false, "ToolGate blocked " + blocked.length + (blocked.length > 1 ? " calls" : " call"),
-      blocked.map(r => describe(r.tool, r.target) + " - " + reasonText(r.reason)));
+    if (blocked.length) {
+      showAlert(false, "ToolGate blocked " + blocked.length + (blocked.length > 1 ? " calls" : " call"),
+        blocked.map(r => describe(r.tool, r.target) + " - " + reasonText(r.reason)));
+      showThreat(blocked);
+    }
     else if (results.some(r=>r.reason==="REQUIRE_APPROVAL")) showAlert(false,"Waiting for your decision","Review the exact email below.");
     else if (d.error || (d.status && d.status!=="completed")) showAlert(false,"Assistant stopped",d.error||d.status);
     else showAlert(true, results.length === 1 ? "One tool call allowed" : results.length + " tool calls allowed", "Every call matched the approved task.");
@@ -354,8 +412,11 @@ async function tryCall() {
     const d = await request(API.call, { task_id: S.taskId, tool, args });
     const dec = d.decision || d;
     if(dec.approval_id) showAlert(false,"Review required","Review the exact email below.");
-    else showAlert(!!dec.allowed, (dec.allowed ? "Allowed: " : "ToolGate blocked: ") + describe(tool, target),
-      dec.allowed ? "The call matched the approved task." : reasonText(dec.reason));
+    else {
+      showAlert(!!dec.allowed, (dec.allowed ? "Allowed: " : "ToolGate blocked: ") + describe(tool, target),
+        dec.allowed ? "The call matched the approved task." : reasonText(dec.reason));
+      if (!dec.allowed) showThreat([{tool, target, reason: dec.reason}]);
+    }
   } catch (e) { showError(e); }
   await refreshEvidence(); await refreshReviews();
 }
@@ -383,6 +444,7 @@ async function refreshEvidence() {
     const ob = $("outboxRows"); ob.replaceChildren();
     if (!box.length) emptyRow(ob, 2, "Outbox is empty.");
     box.forEach(m => { const tr = el("tr"); tr.append(el("td", m.task_id, "m"), el("td", m.to, "m")); ob.append(tr); });
+    await refreshTrail();
   } catch (e) { showError(e); }
 }
 
@@ -450,7 +512,7 @@ $("uploadBtn").onclick = async () => {
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail);
-    status.textContent = file.name + " uploaded. Awaiting Admin approval.";
+    status.textContent = file.name + " uploaded. Awaiting Admin approval." + (data.warning ? " Warning: " + data.warning : "");
     $("uploadFile").value = "";
     await loadCatalog();
   } catch (e) { status.textContent = e.message; }
