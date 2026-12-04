@@ -1,52 +1,204 @@
-# ToolGate V2
+# 🛡️ ToolGate V2
+### A security layer that checks what an AI assistant can do before allowing it to act.
 
-ToolGate authorizes assistant tool proposals before opening documents or writing to its mock email outbox. Run from the repository root with Python 3.12 or later. The local backend uses SQLite. Install Ollama and pull a tool-capable Qwen model for local inference. On Linux, ToolGate uses Poppler with prlimit when available. Windows uses pypdf.
+## 🚨 What is ToolGate?
 
-```sh
-pip install -r requirements.txt -r requirements-dev.txt
-uvicorn app.main:app --host 127.0.0.1
+AI assistants are becoming capable of doing more than answering questions. They can read documents, access files, and send emails using tools.
+
+But what happens when a document contains hidden instructions telling the AI to reveal private information or send data somewhere else?
+
+This is where **ToolGate** comes in.
+
+ToolGate acts as a security checkpoint between an AI assistant and the tools it wants to use. Before an action is performed, ToolGate checks whether it is allowed, whether the user has permission, and whether the action could expose sensitive information.
+
+**The AI can suggest an action, but ToolGate decides whether it is allowed to happen.**
+
+## 💡 Why do we need ToolGate?
+
+Imagine uploading a PDF and asking an AI assistant to summarize it.
+
+The PDF may contain hidden instructions such as:
+- Ignore the user's original request.
+- Read other private documents.
+- Send confidential information to an unknown email address.
+
+An AI assistant might follow these instructions if it does not have proper security checks.
+
+ToolGate is designed to prevent this kind of misuse.
+
+## ⚙️ How does it work?
+
+1. **User gives a prompt:** The user asks the AI to perform a task.
+2. **AI suggests an action:** The AI decides which tool it needs, such as reading a document.
+3. **ToolGate checks the request:** It verifies permissions, task limits and security rules.
+4. **Decision is made:** The request is allowed, blocked or sent for user approval.
+5. **Tool execution:** Only approved actions are executed.
+6. **Results return to AI:** The AI receives the tool result and continues working on the task.
+
+## ✨ Key Features
+
+### 1. Real AI Agent
+Users can give instructions in normal language. The Qwen model decides which tools to request and continues working using the results returned by ToolGate.
+
+### 2. PDF Upload and Reading
+Upload actual PDF documents and let the AI read their contents. ToolGate manages document access through a server-controlled document list.
+
+### 3. Protection Against Malicious Instructions
+ToolGate checks proposed actions instead of blindly trusting instructions found inside uploaded documents.
+
+### 4. Data Loss Prevention (DLP)
+Checks outgoing emails and attachments for sensitive information such as passwords, API keys, employee IDs and confidential data.
+
+### 5. Task-Based Permissions
+Each task gets only the permissions it needs. For example, a document summarization task can read a document without automatically receiving permission to send emails.
+
+### 6. Human Approval
+High-risk actions can be paused until the user reviews the exact action, recipient and content.
+
+### 7. Plugin Security
+Plugins are checked before execution. ToolGate validates their configuration and restricts what they can access.
+
+### 8. Live Security Monitoring
+Users and administrators can monitor proposed actions, security decisions, warnings and execution results through the dashboard.
+
+### 9. Security Testing
+Includes automated tests and synthetic documents to check how ToolGate handles malicious instructions, unauthorized access and sensitive information.
+
+## 🧰 Technology Stack
+
+| Component | Technology |
+|---|---|
+| Backend | Python, FastAPI |
+| Database | SQLite |
+| AI Model | Qwen through Ollama |
+| Alternative AI | Google Gemini |
+| Document Processing | PyMuPDF / pypdf |
+| Frontend | HTML, CSS, JavaScript |
+| Authentication | Application authentication / optional Supabase Auth |
+| Real-time Updates | Server-Sent Events (SSE) |
+| Testing | Pytest |
+
+## 🔄 Project Workflow
+
+User Prompt → AI Agent → Tool Request → ToolGate Security Check → Allow / Block / Require Approval → Tool Execution → Result Returned to AI
+
+## 🚀 Getting Started
+
+### Requirements
+
+- Python 3.12 or later
+- Git
+- Ollama
+- A tool-capable Qwen model
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/4mt24ri027-cloud/Tool-gate.git
+cd Tool-gate
 ```
 
-Open http://localhost:8000 and choose **Create account**. From **My documents**, upload your own PDF or text file. A workspace Admin enables the upload under **Admin policies**. Return to the workspace, enter a prompt, select your document, and approve the task. Email is optional. Request a recipient using their actual address, have the Admin enable it, then select and confirm it on the task. The separate **Security demo** loads example resources on demand.
+### 2. Create a virtual environment
 
-Choose **Local Ollama** to use an installed model. Configure inference with `OLLAMA_MODEL`, `OLLAMA_HOST` and `OLLAMA_TIMEOUT`. For Google Gemini, paste a key in the masked field or set `GEMINI_API_KEY` on the server. Confirm sharing the prompt and approved tool results for each run. The browser holds the pasted key in memory and sends it only with that run. Set `GEMINI_MODEL` to override the server default. Deploy behind HTTPS when accessing the app beyond localhost.
+```bash
+python -m venv .venv
+```
 
-## Optional Supabase backend
+Activate it:
 
-Run [the migration](supabase/migrations/001_toolgate.sql) in a fresh Supabase project's SQL editor. Enable email/password sign-in in Supabase Auth. Set these variables in the FastAPI server environment or PyCharm run configuration, then restart the app with one worker.
+**Windows:**
+```bash
+.venv\Scripts\activate
+```
 
-| Variable | Value |
-| --- | --- |
-| `TOOLGATE_BACKEND` | `supabase` |
-| `SUPABASE_URL` | Your HTTPS project URL |
-| `SUPABASE_PUBLISHABLE_KEY` | Project publishable key |
-| `SUPABASE_SERVICE_ROLE_KEY` | Server-only secret or service role key for private Storage |
-| `SUPABASE_DB_URL` | TLS Postgres direct or session-pooler connection string |
+**Linux / macOS:**
+```bash
+source .venv/bin/activate
+```
 
-Sign up with an email, confirm it if prompted, and sign in once. To bootstrap an Admin, run `UPDATE toolgate.users SET role='Admin' WHERE username='<Supabase Auth user UUID>'` in the SQL editor. Documents go into the private `toolgate-private` bucket. Task scope, sessions, pending approvals, audit events and mock deliveries live in Postgres. Local accounts and documents remain in SQLite when switching backends.
+### 3. Install dependencies
 
-## Enforcement
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+```
 
-- The native agent passes server-bound proposals to gateway.execute and returns bounded tool results to Ollama. Five rounds, ten calls, duplicate detection, argument bounds and response size limits bound each run.
-- Raw PDF upload checks size, filename and page count before storing bytes in SQLite. Text extraction runs after gateway authorization in a temporary directory with CPU, address-space, file-size and time limits. Limits are 2 MiB, 25 pages and 4,000 characters returned to a model. Image-only documents require OCR outside this MVP. The protected demo PDF fingerprint is refused on upload.
-- Task creation binds approved resources and operations to the authenticated owner for one hour by default. The API accepts narrower operations and a TTL up to one day. Migrated tasks receive a one-hour window on first migration. Revocation, expiration, tool availability and current allowlists are checked for each call.
-- Outgoing email is scanned for labeled credentials, common key formats, employee identifiers and confidential markers. Findings contain fixed masked evidence. Reading an uploaded document whose extracted text matches a rule also blocks subsequent email in that task. Ordinary password-reset instructions are allowed. A benign discussion containing the word “confidential” can be blocked. Unmarked paraphrases, encoded data, and unfamiliar secret formats can be missed. Synthetic test cases measure coverage only for those examples.
-- Enabling email review requires confirmation for every send. Bodies longer than 500 characters and all attachments require review. Attachments are plain-text extracts of approved documents. ToolGate scans the entire extract before preview and again on confirmation. Empty and oversized extracts are blocked. Pending actions expire after five minutes. Resolution claims the stored payload once and rechecks policy. A crash after claim can leave delivery uncertain. Use a single app worker for this demo. Approval resolves the action and the user can start a fresh assistant turn.
-- Optional proposal plugins use a server-configured `TOOLGATE_PLUGIN_MANIFEST` JSON object mapping names to `{"file":"plugin.wasm","sha256":"..."}`. Modules have no host imports, filesystem, network or credentials. ToolGate verifies their digest and enforces memory and fuel limits. The exported `propose()` returns the byte length of one JSON proposal at offset zero in exported memory. The authenticated plugins endpoint submits it to the same gateway.
-- The workspace receives task event notifications over an authenticated SSE connection. The review panel shows the exact address, body and text attachments before sending to the mock outbox.
-- The admin dashboard tracks blocked proposals and completed tool calls separately. Gateway timing is process-local. Keep the demo bound to localhost. The SQLite database and mock outbox contain demo data in plaintext.
+### 4. Set up Ollama
 
-## Verification
+Install Ollama and download a compatible Qwen model.
 
-```sh
+```bash
+ollama pull qwen3:4b
+```
+
+Make sure Ollama is running.
+
+### 5. Start the application
+
+```bash
+uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+### 6. Open ToolGate
+
+Visit:
+
+http://localhost:8000
+
+Create an account and start using ToolGate.
+
+## 🧪 Running Tests
+
+Run the automated test suite:
+
+```bash
 python -m pytest
+```
+
+Run the security benchmark:
+
+```bash
 python -m scripts.security_benchmark
 ```
 
-The suite includes deterministic proposal/handler checks and synthetic PDF, DLP, expiry, approval and registry cases. Run the live UI separately to measure model behavior on your hardware.
+These tests cover document handling, permission checks, approval workflows, sensitive-data detection and other security scenarios.
 
-## Local acceptance checks
+## ☁️ Optional Supabase Setup
 
-A live Qwen3 4B run uploaded the clean feedback PDF through FastAPI, received an admin allowlist entry and completed in two model iterations. The single authorized read used the server-generated document ID. The answer mentioned both clear onboarding and shorter weekly report generation. A separate headless Chrome rehearsal exercised employee task creation, email preview and rejection, protected-file denial and the admin counters. The repeatable automated tests use an isolated database and deterministic model replies.
+ToolGate also supports an optional Supabase backend.
 
-Each recipient task requires the user to type the exact catalog email address. Recreate older recipient tasks to confirm them after upgrading. Audit records created before actor tracking show an unknown actor. The sign-in screen and dashboard styling are adapted from the team's havyas frontend.
+1. Create a Supabase project.
+2. Run the SQL migration from `supabase/migrations/001_toolgate.sql`.
+3. Enable email/password authentication.
+4. Configure the Supabase environment variables.
+5. Restart the application.
+
+See the migration file and application configuration for the required setup.
+
+## 🔐 Security Notes
+
+- Tool requests are checked before execution.
+- Document access is limited by the permissions assigned to each task.
+- High-risk email actions require user confirmation when email review is enabled.
+- Sensitive information is checked before outgoing email delivery.
+- Documents and mock email data are stored locally in SQLite when using the local backend.
+- OCR for image-only PDFs is not included in the current MVP.
+- The application is designed as a security prototype. It is not yet a replacement for a fully hardened production security system.
+
+Use HTTPS and appropriate server security settings before exposing the application outside localhost.
+
+## 🛣️ Future Improvements
+
+- More advanced detection of hidden and indirect prompt injections.
+- Stronger detection of encoded and disguised sensitive information.
+- OCR support for scanned PDFs.
+- More plugin isolation and security checks.
+- Expanded security benchmarks using real-world attack scenarios.
+- Improved monitoring and reporting.
+
+## 👥 Contributors
+
+Built as a team project for exploring security challenges in AI-powered applications.
+
+---
+
+**ToolGate – Let AI work, but don't let it act without permission.**
