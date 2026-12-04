@@ -15,5 +15,5 @@ class Tool:
 
 REGISTRY = MappingProxyType({
     "read_file": Tool("1", frozenset({"file_id"}), "can_read", "low", "document read", "document text"),
-    "send_email": Tool("1", frozenset({"recipient_id", "body"}), "can_send", "transfer", "mock outbox", "sent"),
+    "send_email": Tool("1", frozenset({"recipient_id", "body", "attachment_ids"}), "can_send", "transfer", "mock outbox", "sent"),
 })

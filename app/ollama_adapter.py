@@ -79,9 +79,9 @@ NATIVE_TOOLS = [
                 "type": "object",
                 "properties": {
                     "recipient_id": {
-                        "type": "string",
-                        "enum": list(RECIPIENTS.keys())
+                        "type": "string"
                     },
+                    "attachment_ids": {"type": "array", "items": {"type": "string"}},
                     "body": {
                         "type": "string"
                     }
