@@ -103,6 +103,27 @@ def list_ollama_models(user: str = Depends(current_user)):
         return {"default": ollama_adapter.DEFAULT_MODEL, "models": [], "error": str(exc)}
 
 
+@app.get("/api/ollama/status")
+def ollama_status(user: str = Depends(current_user)):
+    """Read-only health check for the Ollama server running in the terminal."""
+    host = ollama_adapter.DEFAULT_HOST
+    default = ollama_adapter.DEFAULT_MODEL
+    try:
+        models = ollama_adapter.list_models(timeout=3)
+    except Exception as exc:
+        return {"reachable": False, "host": host, "default": default, "models": [],
+                "default_available": False, "error": str(exc)[:300],
+                "hint": "Start Ollama in a terminal with: ollama serve"}
+    available = default in models
+    hint = None
+    if not models:
+        hint = "Ollama is running but has no models. Run: ollama pull " + default
+    elif not available:
+        hint = "Default model " + default + " is not pulled. Run: ollama pull " + default
+    return {"reachable": True, "host": host, "default": default, "models": models,
+            "default_available": available, "error": None, "hint": hint}
+
+
 @app.get("/api/catalog")
 def catalog(user: str = Depends(current_user)):
     return {"role": db.role_of(con, user),
