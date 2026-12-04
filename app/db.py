@@ -30,12 +30,16 @@ def _hash(pw, salt_hex):
 
 
 def seed(con):
+    """Safe to call on every startup. Default allowlist entries are inserted only on the FIRST seed
+    (empty users table); after that the Admin's edits are the source of truth and a restart must not undo them."""
+    first_run = con.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0
     for user, role, pw in DEMO_ACCOUNTS:
         salt = secrets.token_hex(8)
         con.execute("INSERT OR IGNORE INTO users VALUES(?,?,?,?)", (user, role, salt, _hash(pw, salt)))
-    con.executemany("INSERT OR IGNORE INTO allowed VALUES(?,?)",
-                    [("file", "client_feedback"), ("file", "team_notes"),
-                     ("recipient", "colleague"), ("recipient", "other_colleague")])
+    if first_run:
+        con.executemany("INSERT OR IGNORE INTO allowed VALUES(?,?)",
+                        [("file", "client_feedback"), ("file", "team_notes"),
+                         ("recipient", "colleague"), ("recipient", "other_colleague")])
     con.commit()
 
 
@@ -143,11 +147,19 @@ def log_audit(con, task_id, tool, target, allowed, reason):
     con.commit()
 
 
-def audit_rows(con, user=None, limit=100):
-    """user=None -> everything (internal). Otherwise Employees see only rows for their own tasks; Admin sees all."""
-    if user is None or role_of(con, user) == "Admin":
-        rows = con.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))
-    else:
-        rows = con.execute("SELECT a.* FROM audit a JOIN tasks t ON t.id=a.task_id "
-                           "WHERE t.owner=? ORDER BY a.id DESC LIMIT ?", (user, limit))
-    return [dict(r) for r in rows]
+def audit_rows(con, user=None, limit=100, decision=None, task_id=None, tool=None):
+    """user=None -> everything (internal). Otherwise Employees see only rows for their own tasks; Admin sees all.
+    Optional filters are applied in SQL BEFORE the limit, so old events are never cut off by newer unrelated ones."""
+    scoped = user is not None and role_of(con, user) != "Admin"
+    where, args = [], []
+    if scoped:
+        where.append("t.owner=?"); args.append(user)
+    if decision:
+        where.append("a.decision=?"); args.append(decision.upper())
+    if task_id is not None:
+        where.append("a.task_id=?"); args.append(task_id)
+    if tool:
+        where.append("a.tool=?"); args.append(tool)
+    sql = ("SELECT a.* FROM audit a" + (" JOIN tasks t ON t.id=a.task_id" if scoped else "") +
+           (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY a.id DESC LIMIT ?")
+    return [dict(r) for r in con.execute(sql, (*args, limit))]

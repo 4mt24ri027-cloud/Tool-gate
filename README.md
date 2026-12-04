@@ -4,6 +4,10 @@ Run: `pip install -r requirements.txt && uvicorn app.main:app --reload` then ope
 Prove the block (no server needed): `python3 scripts/replay.py`
 Tests: `python3 -m unittest discover -s tests -t .`
 
+The hour-18 demo decision is live Ollama with scripted replay fallback. Start the demo with
+`TOOLGATE_MODE=ollama uvicorn app.main:app` from the project root. The pipeline switches to replay
+if the Ollama adapter raises an error.
+
 ## 3-person split
 | Person | Owns | Files |
 |---|---|---|

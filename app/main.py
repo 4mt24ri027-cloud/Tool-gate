@@ -2,8 +2,9 @@
 Identity = server-side session token (POST /api/login), sent as 'Authorization: Bearer <token>'.
 The user is NEVER taken from a client-supplied name. Demo accounts: alice/alice123, bob/bob123 (Employee), root/root123 (Admin).
 TOOLGATE_MODE=replay (default) or ollama."""
-import os
+import csv, io, os
 from fastapi import FastAPI, Header, HTTPException, Depends
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from . import db, gateway, tools, pipeline
@@ -50,6 +51,11 @@ class AllowedIn(BaseModel):
     ids: list[str]
 
 
+class RevokeIn(BaseModel):
+    kind: str
+    target_id: str
+
+
 @app.post("/api/login")
 def login(b: LoginIn):
     r = db.login(con, b.username, b.password)
@@ -81,6 +87,31 @@ def new_task(t: TaskIn, user: str = Depends(current_user)):
 @app.get("/api/tasks")
 def my_tasks(user: str = Depends(current_user)):
     return db.tasks_for(con, user)
+
+
+def _own_task_or_403(task_id: int, user: str):
+    t = db.get_task(con, task_id)
+    if t is None or (t["owner"] != user and db.role_of(con, user) != "Admin"):
+        raise HTTPException(403, "not your task")
+    return t
+
+
+@app.get("/api/tasks/{task_id}/approvals")
+def task_approvals(task_id: int, user: str = Depends(current_user)):
+    _own_task_or_403(task_id, user)
+    return {"file": db.approved_ids(con, task_id, "file"),
+            "recipient": db.approved_ids(con, task_id, "recipient")}
+
+
+@app.post("/api/tasks/{task_id}/revoke")
+def revoke(task_id: int, r: RevokeIn, user: str = Depends(current_user)):
+    if r.kind not in ("file", "recipient"):
+        raise HTTPException(400, "kind must be file or recipient")
+    try:
+        db.revoke_approval(con, user, task_id, r.kind, r.target_id)
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    return {"ok": True}
 
 
 @app.post("/api/call")
@@ -117,9 +148,44 @@ def admin_allowed(a: AllowedIn, user: str = Depends(current_user)):
     return {"ok": True}
 
 
+def _filtered_audit(user, decision, task_id, tool, limit):
+    """Scoping and filtering both happen in SQL (db.audit_rows), before the limit."""
+    return db.audit_rows(con, user, limit=limit, decision=decision, task_id=task_id, tool=tool)
+
+
 @app.get("/api/audit")
-def audit(user: str = Depends(current_user)):
-    return db.audit_rows(con, user)
+def audit(decision: str | None = None, task_id: int | None = None, tool: str | None = None,
+          limit: int = 100, user: str = Depends(current_user)):
+    return _filtered_audit(user, decision, task_id, tool, max(1, min(limit, 1000)))
+
+
+def _csv_safe(v):
+    """Targets can echo model-supplied text (unknown ids). Neutralise spreadsheet formula injection."""
+    s = "" if v is None else str(v)
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
+
+
+@app.get("/api/audit.csv")
+def audit_csv(decision: str | None = None, task_id: int | None = None, tool: str | None = None,
+              user: str = Depends(current_user)):
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "ts", "task_id", "tool", "target", "decision", "reason"])
+    for r in _filtered_audit(user, decision, task_id, tool, 10000):
+        w.writerow([_csv_safe(r[k]) for k in ("id", "ts", "task_id", "tool", "target", "decision", "reason")])
+    return Response(buf.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=toolgate_audit.csv"})
+
+
+@app.get("/api/admin/timing")
+def admin_timing(user: str = Depends(current_user)):
+    if db.role_of(con, user) != "Admin":
+        raise HTTPException(403, "Admin only")
+    t = gateway.TIMINGS
+    return {"n": len(t),
+            "p95_check_ms": round(gateway.p95([c for c, _ in t]), 3),
+            "p95_check_plus_audit_ms": round(gateway.p95([o for _, o in t]), 3),
+            "target_ms": 50}
 
 
 @app.get("/api/outbox")
