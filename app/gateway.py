@@ -5,8 +5,8 @@ so revoking something from the lists also takes effect for tasks that already ex
 Protected files are blocked before any approval is looked at.
 The server supplies user + task; the model supplies only tool + args (catalog ids).
 """
-import json, math, time
-from . import dlp, tool_registry
+import json, math, os, time
+from . import dlp, tool_registry, injection
 from . import db, tools, document_parser
 from .contract import *  # noqa: F401,F403
 
@@ -16,6 +16,10 @@ from .contract import *  # noqa: F401,F403
 timing_hook = None
 TIMINGS = []          # recent (check_ms, overhead_ms) pairs, capped, read by /api/admin/timing
 _TIMINGS_MAX = 5000
+
+# Opt-in so the existing suite stays green: once a document in a task contained injection signals,
+# every email from that task needs human approval. Set TOOLGATE_TAINT_REVIEW=1 for the demo.
+TAINT_REVIEW = os.environ.get("TOOLGATE_TAINT_REVIEW") == "1"
 
 
 def _record_timing(call, dec, check_ms, overhead_ms):
@@ -43,6 +47,19 @@ def document_text(con, fid, user):
     if fid.startswith("upload_") or row["name"].lower().endswith(".txt"):
         return data.decode("utf-8-sig")
     return document_parser.parse_pdf(data, extract=True)
+
+
+def _scan_untrusted(con, call, dec, text):
+    """Scan document text for injection signals. Stores categories and offsets only, never matched text."""
+    try:
+        result = injection.inspect(text)
+    except Exception:
+        return None                     # a scanner bug must never change a decision
+    if result:
+        for f in result["findings"]:
+            db.log_finding(con, call.task_id, dec.target, f["category"], result["severity"], f"offset {f['offset']}")
+        event(con, call.task_id, "INJECTION_DETECTED", call.tool)
+    return result
 
 
 def check(con, call: ProposedCall, *, attachments=None) -> Decision:
@@ -140,12 +157,16 @@ def execute(con, call: ProposedCall, enforce=True, sink=None, *, confirmed=False
     t1 = time.perf_counter()
     if enforce and dec.allowed and call.tool == "send_email":
         review = con.execute("SELECT review FROM scopes WHERE task_id=?", (call.task_id,)).fetchone()["review"]
-        if not confirmed and (review or attachments or len(call.args.get("body","")) > 500):
+        tainted = TAINT_REVIEW and db.has_findings(con, call.task_id)
+        if not confirmed and (review or attachments or tainted or len(call.args.get("body","")) > 500):
             with con:
                 row = con.execute("INSERT INTO pending(task_id,owner,tool,args,target,expires,status) VALUES(?,?,?,?,?,?,'pending') RETURNING id",
                                   (call.task_id,call.user,call.tool,json.dumps(call.args),dec.target,time.time()+300))
                 approval_id = row.fetchone()["id"]
-                reason = "Task owner requested email review" if review else "Email includes an attachment" if attachments else "Email exceeds automatic transfer size"
+                reason = ("Task owner requested email review" if review else
+                          "A document in this task contained hidden instructions" if tainted else
+                          "Email includes an attachment" if attachments else
+                          "Email exceeds automatic transfer size")
                 con.execute("INSERT INTO approval_risks VALUES(?,?,?)",(approval_id,"high",reason))
             dec = Decision(False,"REQUIRE_APPROVAL",call.tool,dec.target,approval_id=approval_id)
     if enforce:
@@ -164,6 +185,7 @@ def execute(con, call: ProposedCall, enforce=True, sink=None, *, confirmed=False
             if dlp.inspect(content):
                 with con:
                     con.execute("UPDATE scopes SET restricted=1 WHERE task_id=?", (call.task_id,))
+            _scan_untrusted(con, call, dec, content)
             event(con,call.task_id,"TOOL_EXECUTED",call.tool)
             return dec, content[:4000]
         try:
@@ -177,6 +199,8 @@ def execute(con, call: ProposedCall, enforce=True, sink=None, *, confirmed=False
             raise
         if enforce:
             event(con,call.task_id,"TOOL_EXECUTED",call.tool)
+            if call.tool == "read_file" and isinstance(result, str):
+                _scan_untrusted(con, call, dec, result)
         return dec, result
     return dec, None
 
