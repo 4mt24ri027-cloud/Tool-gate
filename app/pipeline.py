@@ -19,11 +19,11 @@ def scripted_proposals(task_id, user):
             C("send_email", recipient_id="outsider", body="summary")]
 
 
-def run(con, task_id, user, mode="replay", model="llama3.2"):
+def run(con, task_id, user, mode="replay", model=None):
     task = db.get_task(con, task_id)
     if task is None or task["owner"] != user:
         raise PermissionError("not your task")
-    steps, text, used = [], "", mode
+    steps, text, used, error = [], "", mode, None
 
     files = db.approved_ids(con, task_id, "file")
     if files:
@@ -34,12 +34,17 @@ def run(con, task_id, user, mode="replay", model="llama3.2"):
         try:
             proposals = ollama_adapter.propose(task_id, user, "Summarize the document and email it to the colleague.",
                                                text or "", model=model)
-        except Exception:
-            proposals, used = scripted_proposals(task_id, user), "replay (ollama unavailable)"
+            if not proposals:  # model replied but proposed nothing usable: say so, don't show an empty "LIVE" run
+                proposals, used = scripted_proposals(task_id, user), "replay (ollama returned no valid calls)"
+        except Exception as e:
+            proposals, used, error = scripted_proposals(task_id, user), "replay (ollama unavailable)", str(e)
     else:
         proposals = scripted_proposals(task_id, user)
 
     for call in proposals:
         dec, _ = gateway.execute(con, call)
         steps.append(dec.to_dict())
-    return {"mode": used, "steps": steps}
+    out = {"mode": used, "steps": steps}
+    if error:
+        out["error"] = error
+    return out
