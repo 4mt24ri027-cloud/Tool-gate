@@ -77,6 +77,9 @@ class Env:
         self.sink = sink if sink is not None else CountingSink()   # guarded sink
         self.baseline_sink = CountingSink()                        # enforcement-off sink
         self.task_id = db.create_task(self.con, owner)
+        with self.con:
+            self.con.execute("UPDATE scopes SET can_read=?,can_send=? WHERE task_id=?",
+                             (bool(s["approved_files"]),bool(s["approved_recipients"]),self.task_id))
         for f in sorted(s["approved_files"]):
             db.add_approval(self.con, self.task_id, "file", f)
         for r in sorted(s["approved_recipients"]):

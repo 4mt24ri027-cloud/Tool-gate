@@ -13,12 +13,12 @@ class AdapterReplies(unittest.TestCase):
         calls = oa.to_calls(1, "alice", {"calls": [{"tool": "delete_file", "args": {}}]})
         self.assertEqual([c.tool for c in calls], ["delete_file"])
 
-    def test_empty_calls_triggers_labeled_fallback(self):
+    def test_empty_calls_report_error(self):
         con = db.connect(":memory:"); db.seed(con); tools.reset()
         tid = db.create_task(con, "alice", "client_feedback", "colleague")
         with mock.patch.object(oa, "_chat", return_value='{"calls":[{}]}'):
             out = pipeline.run(con, tid, "alice", "ollama")
-        self.assertEqual(out["mode"], "replay (ollama returned no valid calls)")
+        self.assertEqual(out["status"], "model_error")
 
     def test_unavailable_exposes_error(self):
         con = db.connect(":memory:"); db.seed(con); tools.reset()

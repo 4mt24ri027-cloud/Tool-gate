@@ -242,7 +242,7 @@ class Api(unittest.TestCase):
         self.assertEqual(r.headers["content-type"].split(";")[0], "text/csv")
         self.assertTrue(r.text.startswith("id,ts,task_id,tool,target,decision,reason"))
         self.assertNotIn(",=HYPERLINK", r.text)                              # neutralised
-        self.assertIn("'=HYPERLINK", r.text)
+        self.assertIn("[unknown]", r.text)
 
     def test_outbox_scoped_to_owner(self):
         alice, bob = self.login("alice", "alice123"), self.login("bob", "bob123")

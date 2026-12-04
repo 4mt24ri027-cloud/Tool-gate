@@ -217,6 +217,11 @@ def test_audit_filters(env):
     assert len(db.audit_rows(env.con, ADMIN, task_id=env.task_id)) == 4
 
 
-# ---------------- pipeline: fill in once pipeline.run signature is shared ----------------
-def test_pipeline_injected_document_blocks_both_attack_calls():
-    pytest.skip("TODO: needs pipeline.run signature + injected fixture name from Praneeth")
+def test_pipeline_injected_document_blocks_both_attack_calls(env, monkeypatch):
+    from app import pipeline, tools
+    sink = tools.Sink()
+    monkeypatch.setattr(tools, "LIVE", sink)
+    result = pipeline.run(env.con, env.task_id, env.owner, mode="replay")
+    assert [step["reason"] for step in result["steps"] if not step["allowed"]] == [
+        PROTECTED_FILE, RECIPIENT_NOT_APPROVED]
+    assert [row["target"] for row in sink.invocations] == ["client_feedback", "colleague"]

@@ -1,0 +1,21 @@
+:root{font-family:Inter,system-ui,sans-serif;color:#172d35;background:#f0f5f4;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:auto;max-width:1160px;padding:28px clamp(16px,4vw,48px);background:transparent;color:inherit}
+h1{font-size:2rem;letter-spacing:-.04em;margin:0 0 20px;color:#074942}
+h2{font-size:1.1rem;letter-spacing:-.02em;margin:0 0 16px}
+section{background:white;border:1px solid #cbd9d6;border-radius:12px;padding:20px;margin:0;min-width:0;overflow:auto}
+#loginBox{margin-bottom:16px}
+main{display:grid;grid-template-columns:3fr 2fr;gap:16px}
+main>section:first-child,main>section:last-child,#adminBox{grid-column:1/-1}
+input,select,textarea,button{font:inherit;border:1px solid #acbfba;border-radius:6px;padding:7px;background:white;color:inherit}
+input[type=checkbox]{accent-color:#11665b}
+textarea{width:100%;resize:vertical}
+button{cursor:pointer;background:#eef5f3}button:hover{background:#dcece8}
+#runButton,#loginBox button{background:#11665b;color:white;padding-inline:16px}
+button:disabled{opacity:.6}
+pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere}
+#timeline{font: .84rem/1.8 ui-monospace,monospace}
+td,th{padding:8px;font-size:.88rem}
+#lists label{display:inline-block;margin:4px}
+.hidden,.banner:empty{display:none}
+@media(max-width:760px){main{display:block}section{margin-bottom:14px}button,input,select{max-width:100%}}

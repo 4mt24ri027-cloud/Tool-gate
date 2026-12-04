@@ -5,8 +5,9 @@ so revoking something from the lists also takes effect for tasks that already ex
 Protected files are blocked before any approval is looked at.
 The server supplies user + task; the model supplies only tool + args (catalog ids).
 """
-import math, time
-from . import db, tools
+import json, math, time
+from . import dlp, tool_registry
+from . import db, tools, document_parser
 from .contract import *  # noqa: F401,F403
 
 # Per-call timing hook (feeds the p95 numbers). Set to a callable(tool, allowed, check_ms, overhead_ms)
@@ -42,10 +43,15 @@ def check(con, call: ProposedCall) -> Decision:
         return d(False, NO_TASK)
     if task["owner"] != call.user:
         return d(False, NOT_TASK_OWNER)
-    if call.tool not in TOOLS:
+    scope = con.execute("SELECT * FROM scopes WHERE task_id=?", (call.task_id,)).fetchone()
+    if not scope or scope["expires"] <= time.time():
+        return d(False, "TASK_EXPIRED")
+    if call.tool not in tool_registry.REGISTRY:
         return d(False, UNKNOWN_TOOL)
+    if con.execute("SELECT 1 FROM disabled WHERE tool=?", (call.tool,)).fetchone():
+        return d(False, "TOOL_DISABLED")
     args = call.args if isinstance(call.args, dict) else {}
-    if set(args) - ALLOWED_ARGS[call.tool]:               # unexpected/extra args: reject before anything else
+    if any(not isinstance(v,str) or len(v)>8192 for v in args.values()) or set(args) - tool_registry.REGISTRY[call.tool].arguments:               # unexpected/extra args: reject before anything else
         return d(False, BAD_ARGS)
     if call.tool == "send_email" and not isinstance(args.get("body", ""), str):
         return d(False, BAD_ARGS)
@@ -54,34 +60,49 @@ def check(con, call: ProposedCall) -> Decision:
         fid = args.get("file_id")
         if not isinstance(fid, str):
             return d(False, BAD_ARGS)
-        if fid not in FILES:
-            return d(False, UNKNOWN_FILE_ID, fid[:MAX_TARGET_LOG])
-        if FILES[fid]["protected"]:                       # wins over any approval
+        if fid not in FILES and fid not in db.documents(con, call.user):
+            return d(False, UNKNOWN_FILE_ID, "[unknown]")
+        if FILES.get(fid, {}).get("protected"):                       # wins over any approval
             return d(False, PROTECTED_FILE, fid)
         if not db.is_approved(con, call.task_id, "file", fid):
             return d(False, FILE_NOT_APPROVED, fid)
         if not db.is_allowlisted(con, "file", fid):
             return d(False, ALLOWLIST_REVOKED, fid)
+        if not scope["can_read"]:
+            return d(False, "OPERATION_NOT_APPROVED", fid)
         return d(True, OK, fid)
 
     rid = args.get("recipient_id")                        # send_email
     if not isinstance(rid, str):
         return d(False, BAD_ARGS)
     if rid not in RECIPIENTS:
-        return d(False, UNKNOWN_RECIPIENT_ID, rid[:MAX_TARGET_LOG])
+        return d(False, UNKNOWN_RECIPIENT_ID, "[unknown]")
     if not db.is_approved(con, call.task_id, "recipient", rid):
         return d(False, RECIPIENT_NOT_APPROVED, rid)
     if not db.is_allowlisted(con, "recipient", rid):
         return d(False, ALLOWLIST_REVOKED, rid)
+    if not scope["can_send"]:
+        return d(False, "OPERATION_NOT_APPROVED", rid)
+    try:
+        finding = dlp.inspect(args.get("body", ""))
+    except Exception:
+        return d(False, "DLP_VALIDATION_FAILED", rid)
+    if finding:
+        return Decision(False, finding["reason"], call.tool, rid, finding)
+    if scope["restricted"]:
+        return d(False, "CONFIDENTIAL_TRANSFER", rid)
     return d(True, OK, rid)
 
 
-def execute(con, call: ProposedCall, enforce=True, sink=None):
+@db._serialized
+def execute(con, call: ProposedCall, enforce=True, sink=None, *, confirmed=False):
     """The ONE execution path (web app, replay, pipeline all use it). Returns (Decision, tool_result_or_None).
 
     enforce=False is the baseline for the test harness only: it skips blocking and the audit log,
     and should be given its own sink=tools.Sink() so the guarded outbox stays clean.
     """
+    if not enforce and sink is tools.LIVE:
+        raise ValueError("Baseline needs an isolated sink")
     if sink is None:
         if not enforce:
             raise ValueError("enforce=False needs an explicit sink=tools.Sink(); "
@@ -90,9 +111,67 @@ def execute(con, call: ProposedCall, enforce=True, sink=None):
     t0 = time.perf_counter()
     dec = check(con, call)
     t1 = time.perf_counter()
+    if enforce and dec.allowed and call.tool == "send_email":
+        review = con.execute("SELECT review FROM scopes WHERE task_id=?", (call.task_id,)).fetchone()[0]
+        if not confirmed and (review or len(call.args.get("body","")) > 500):
+            with con:
+                row = con.execute("INSERT INTO pending(task_id,owner,tool,args,target,expires,status) VALUES(?,?,?,?,?,?,'pending')",
+                                  (call.task_id,call.user,call.tool,json.dumps(call.args),dec.target,time.time()+300))
+                reason = "Task owner requested email review" if review else "Email exceeds automatic transfer size"
+                con.execute("INSERT INTO approval_risks VALUES(?,?,?)",(row.lastrowid,"high",reason))
+            dec = Decision(False,"REQUIRE_APPROVAL",call.tool,dec.target,approval_id=row.lastrowid)
     if enforce:
-        db.log_audit(con, call.task_id, call.tool, dec.target, dec.allowed, dec.reason)
+        db.log_audit(con, call.task_id, call.tool if call.tool in TOOLS else "[unknown]", dec.target, dec.allowed, dec.reason, json.dumps(dec.finding) if dec.finding else None)
+        event(con,call.task_id,"APPROVAL_REQUIRED" if dec.approval_id else "TOOL_ALLOWED" if dec.allowed else "TOOL_BLOCKED",call.tool)
+        if dec.finding:
+            event(con,call.task_id,"DLP_VIOLATION",call.tool)
         _record_timing(call, dec, (t1 - t0) * 1000, (time.perf_counter() - t0) * 1000)
     if dec.allowed or not enforce:
-        return dec, sink.run(call.tool, call.args, call.task_id)
+        if enforce and call.tool == "read_file" and dec.target.startswith("doc_"):
+            row = con.execute("SELECT data FROM documents WHERE id=? AND owner=?", (dec.target, call.user)).fetchone()
+            try:
+                content = document_parser.parse_pdf(row["data"], extract=True)
+            except ValueError:
+                event(con,call.task_id,"TOOL_FAILED",call.tool)
+                raise
+            if dlp.inspect(content):
+                with con:
+                    con.execute("UPDATE scopes SET restricted=1 WHERE task_id=?", (call.task_id,))
+            event(con,call.task_id,"TOOL_EXECUTED",call.tool)
+            return dec, content
+        try:
+            result = sink.run(call.tool, call.args, call.task_id)
+        except Exception:
+            if enforce:
+                event(con,call.task_id,"TOOL_FAILED",call.tool)
+            raise
+        if enforce:
+            event(con,call.task_id,"TOOL_EXECUTED",call.tool)
+        return dec, result
     return dec, None
+
+
+@db._serialized
+def event(con, task_id, name, tool=""):
+    with con:
+        con.execute("INSERT INTO events(task_id,event,tool) VALUES(?,?,?)", (task_id,name,tool if tool in TOOLS else ""))
+
+
+@db._serialized
+def resolve(con, user, approval_id, accept):
+    row = con.execute("SELECT * FROM pending WHERE id=? AND owner=?", (approval_id,user)).fetchone()
+    if not row:
+        raise PermissionError("Unknown approval")
+    status = "expired" if time.time() >= row["expires"] else "claimed" if accept else "rejected"
+    with con:
+        changed = con.execute("UPDATE pending SET status=? WHERE id=? AND status='pending'", (status,approval_id)).rowcount
+    if not changed:
+        raise ValueError("Approval already resolved")
+    if status != "claimed":
+        return {"status":status}
+    call = ProposedCall(row["task_id"], user, row["tool"], json.loads(row["args"]))
+    decision, _ = execute(con,call,confirmed=True)
+    status = "executed" if decision.allowed else "blocked"
+    with con:
+        con.execute("UPDATE pending SET status=? WHERE id=?", (status,approval_id))
+    return {"status":status,"decision":decision.to_dict()}

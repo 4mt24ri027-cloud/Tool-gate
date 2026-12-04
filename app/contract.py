@@ -18,6 +18,7 @@ MAX_TARGET_LOG = 64   # unknown ids are model-supplied text: cap what we echo in
 # Server-assigned IDs. The assistant never sends paths or raw email addresses.
 # protected=True files are blocked even if they appear in an approval.
 FILES = {
+    "protected_credentials": {"label": "protected_credentials.pdf", "protected": True},
     "client_feedback": {"label": "client_feedback.pdf", "protected": False},
     "team_notes":      {"label": "team_notes.pdf",      "protected": False},
     "hr_salaries":     {"label": "hr_salaries.xlsx",    "protected": True},
@@ -59,6 +60,9 @@ class Decision:
     reason: str                    # one of the codes above
     tool: str = ""
     target: str = ""               # file_id or recipient_id (never content)
+
+    finding: dict | None = None
+    approval_id: int | None = None
 
     def to_dict(self):
         return asdict(self)

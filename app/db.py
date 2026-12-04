@@ -12,6 +12,12 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, role TEXT NOT NULL, pw_salt TEXT, pw_hash TEXT);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, username TEXT NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS allowed(kind TEXT NOT NULL, target_id TEXT NOT NULL, PRIMARY KEY(kind,target_id));
+CREATE TABLE IF NOT EXISTS scopes(task_id INTEGER PRIMARY KEY, expires REAL, can_read INTEGER, can_send INTEGER, review INTEGER, restricted INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS approval_risks(approval_id INTEGER PRIMARY KEY, level TEXT, reason TEXT);
+CREATE TABLE IF NOT EXISTS pending(id INTEGER PRIMARY KEY, task_id INTEGER, owner TEXT, tool TEXT, args TEXT, target TEXT, expires REAL, status TEXT);
+CREATE TABLE IF NOT EXISTS disabled(tool TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, task_id INTEGER, event TEXT, tool TEXT);
+CREATE TABLE IF NOT EXISTS documents(id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, data BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS approvals(task_id INTEGER NOT NULL, kind TEXT NOT NULL, target_id TEXT NOT NULL,
                                      PRIMARY KEY(task_id,kind,target_id));
@@ -41,9 +47,20 @@ def _serialized(operation):
 
 
 def connect(path=":memory:"):
+    if path != ":memory:":
+        import os
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        os.close(fd)
+        os.chmod(path, 0o600)
     con = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    if "finding" not in {r["name"] for r in con.execute("PRAGMA table_info(audit)") }:
+        con.execute("ALTER TABLE audit ADD COLUMN finding TEXT")
+    with con:
+        con.execute("""INSERT OR IGNORE INTO scopes(task_id,expires,can_read,can_send,review)
+            SELECT id, ?, EXISTS(SELECT 1 FROM approvals WHERE task_id=tasks.id AND kind='file'),
+            EXISTS(SELECT 1 FROM approvals WHERE task_id=tasks.id AND kind='recipient'), 0 FROM tasks""", (time.time()+3600,))
     return con
 
 
@@ -110,7 +127,7 @@ def set_allowed(con, actor, kind, ids):
         raise PermissionError("only Admin can change allowed lists")
     if kind not in ("file", "recipient"):
         raise ValueError("kind must be file or recipient")
-    catalog = FILES if kind == "file" else RECIPIENTS
+    catalog = set(FILES) | set(documents(con)) if kind == "file" else RECIPIENTS
     targets = set(ids)
     if targets.difference(catalog):
         raise ValueError("unknown catalog ID")
@@ -129,17 +146,22 @@ def add_approval(con, task_id, kind, target_id):
 
 
 @_serialized
-def create_task(con, owner, file_id=None, recipient_id=None):
+def create_task(con, owner, file_id=None, recipient_id=None, review=False, ttl=3600, operations=None):
     """Employee picks from allowed lists only. Approvals come from the user, never the assistant."""
     with con:
         con.execute("BEGIN IMMEDIATE")
         if role_of(con, owner) is None:
             raise PermissionError("unknown user")
+        if file_id and file_id.startswith("doc_") and file_id not in documents(con, owner):
+            raise PermissionError("Unknown document")
         if file_id and not is_allowlisted(con, "file", file_id):
             raise PermissionError(f"file {file_id} not in allowed list")
         if recipient_id and not is_allowlisted(con, "recipient", recipient_id):
             raise PermissionError(f"recipient {recipient_id} not in allowed list")
         tid = con.execute("INSERT INTO tasks(owner) VALUES(?)", (owner,)).lastrowid
+        can_read = bool(file_id) and (operations is None or "read_file" in operations)
+        can_send = bool(recipient_id) and (operations is None or "send_email" in operations)
+        con.execute("INSERT INTO scopes VALUES(?,?,?,?,?,0)", (tid,time.time()+ttl,can_read,can_send,review))
         if file_id:
             con.execute("INSERT INTO approvals VALUES(?,?,?)", (tid, "file", file_id))
         if recipient_id:
@@ -184,26 +206,42 @@ def approved_ids(con, task_id, kind):
 
 # ---------- audit (ids + decision only: no document text, no email bodies) ----------
 @_serialized
-def log_audit(con, task_id, tool, target, allowed, reason):
-    con.execute("INSERT INTO audit(ts,task_id,tool,target,decision,reason) VALUES(?,?,?,?,?,?)",
-                (time.time(), task_id, tool, target, "ALLOW" if allowed else "BLOCK", reason))
+def log_audit(con, task_id, tool, target, allowed, reason, finding=None):
+    con.execute("INSERT INTO audit(ts,task_id,tool,target,decision,reason,finding) VALUES(?,?,?,?,?,?,?)",
+                (time.time(), task_id, tool, target, "REQUIRE_APPROVAL" if reason == "REQUIRE_APPROVAL" else "ALLOW" if allowed else "BLOCK", reason, finding))
     con.commit()
 
 
 @_serialized
-def audit_rows(con, user=None, limit=100, decision=None, task_id=None, tool=None):
+def audit_rows(con, user=None, limit=100, decision=None, task_id=None, tool=None, owner=None):
     """user=None -> everything (internal). Otherwise Employees see only rows for their own tasks; Admin sees all.
     Optional filters are applied in SQL BEFORE the limit, so old events are never cut off by newer unrelated ones."""
     scoped = user is not None and role_of(con, user) != "Admin"
     where, args = [], []
     if scoped:
         where.append("t.owner=?"); args.append(user)
+    if owner:
+        where.append("t.owner=?"); args.append(owner)
     if decision:
         where.append("a.decision=?"); args.append(decision.upper())
     if task_id is not None:
         where.append("a.task_id=?"); args.append(task_id)
     if tool:
         where.append("a.tool=?"); args.append(tool)
-    sql = ("SELECT a.* FROM audit a" + (" JOIN tasks t ON t.id=a.task_id" if scoped else "") +
+    sql = ("SELECT a.* FROM audit a" + (" JOIN tasks t ON t.id=a.task_id" if scoped or owner else "") +
            (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY a.id DESC LIMIT ?")
     return [dict(r) for r in con.execute(sql, (*args, limit))]
+
+@_serialized
+def documents(con, user=None):
+    query = "SELECT id,name FROM documents"
+    rows = con.execute(query) if user is None else con.execute(query + " WHERE owner=?", (user,))
+    return {row["id"]: row["name"] for row in rows}
+
+
+@_serialized
+def store_document(con, user, name, data):
+    fid = "doc_" + secrets.token_hex(12)
+    with con:
+        con.execute("INSERT INTO documents VALUES(?,?,?,?)", (fid, user, name, data))
+    return fid

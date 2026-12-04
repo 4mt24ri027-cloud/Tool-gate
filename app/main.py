@@ -2,12 +2,15 @@
 Identity = server-side session token (POST /api/login), sent as 'Authorization: Bearer <token>'.
 The user is NEVER taken from a client-supplied name. Demo accounts: alice/alice123, bob/bob123 (Employee), root/root123 (Admin).
 TOOLGATE_MODE=replay (default) or ollama."""
-import csv, io, os
-from fastapi import FastAPI, Header, HTTPException, Depends
+import csv, hashlib, io, json, os, time
+from .tool_registry import REGISTRY
+from fastapi import FastAPI, Request, Header, HTTPException, Depends
+from starlette.concurrency import run_in_threadpool
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-from . import db, gateway, tools, pipeline
+from pydantic import BaseModel, Field
+from typing import Literal
+from . import document_parser, db, gateway, tools, pipeline
 from .contract import FILES, RECIPIENTS, ProposedCall
 
 MODE = os.environ.get("TOOLGATE_MODE", "replay")
@@ -32,6 +35,9 @@ class LoginIn(BaseModel):
 
 
 class TaskIn(BaseModel):
+    operations: set[Literal["read_file","send_email"]] | None = None
+    review_email: bool = False
+    ttl: int = Field(default=3600, ge=1, le=86400)
     file_id: str | None = None
     recipient_id: str | None = None
 
@@ -43,6 +49,8 @@ class CallIn(BaseModel):
 
 
 class RunIn(BaseModel):
+    prompt: str = Field(default=pipeline.DEFAULT_PROMPT, min_length=1, max_length=4000)
+    mode: Literal["agent", "replay"] | None = None
     task_id: int
 
 
@@ -72,14 +80,32 @@ def mode():
 @app.get("/api/catalog")
 def catalog(user: str = Depends(current_user)):
     return {"role": db.role_of(con, user),
-            "files": {k: FILES[k]["label"] for k in db.allowed_ids(con, "file") if k in FILES},
+            "files": {k: FILES[k]["label"] for k in db.allowed_ids(con, "file") if k in FILES} | {k: v for k,v in db.documents(con,user).items() if db.is_allowlisted(con,"file",k)},
             "recipients": {k: RECIPIENTS[k] for k in db.allowed_ids(con, "recipient") if k in RECIPIENTS}}
+
+
+@app.post("/api/documents")
+async def upload(request: Request, name: str, user: str = Depends(current_user)):
+    if not name.lower().endswith(".pdf") or len(name)>120 or any(ord(c)<32 or c in "/\\<>" for c in name):
+        raise HTTPException(400, "Invalid PDF filename")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data)+len(chunk)>document_parser.MAX_BYTES:
+            raise HTTPException(413, "PDF too large")
+        data.extend(chunk)
+    try:
+        if hashlib.sha256(data).hexdigest() == "f447106cf4eb9341353b544780189064069be0df2c40061bcd8c09c8bc213e34":
+            raise HTTPException(403,"Protected demonstration document")
+        await run_in_threadpool(document_parser.parse_pdf,data)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    return {"id": db.store_document(con,user,name,bytes(data))}
 
 
 @app.post("/api/tasks")
 def new_task(t: TaskIn, user: str = Depends(current_user)):
     try:
-        return {"task_id": db.create_task(con, user, t.file_id, t.recipient_id)}
+        return {"task_id": db.create_task(con, user, t.file_id, t.recipient_id,t.review_email,t.ttl,t.operations)}
     except PermissionError as e:
         raise HTTPException(403, str(e))
 
@@ -123,7 +149,12 @@ def call(c: CallIn, user: str = Depends(current_user)):
 @app.post("/api/run")
 def run_assistant(r: RunIn, user: str = Depends(current_user)):
     try:
-        return pipeline.run(con, r.task_id, user, MODE)
+        pipeline.verify_task(con,r.task_id,user)
+        gateway.event(con,r.task_id,"TASK_STARTED")
+        result = pipeline.run(con, r.task_id, user, r.mode or MODE, prompt=r.prompt)
+        status = result.get("status","completed")
+        gateway.event(con,r.task_id,{"completed":"TASK_COMPLETED","approval_required":"APPROVAL_REQUIRED","model_error":"MODEL_ERROR","execution_error":"TOOL_FAILED"}.get(status,"LIMIT" if "limit" in status else "MODEL_ERROR"))
+        return result
     except PermissionError as e:
         raise HTTPException(403, str(e))
 
@@ -133,7 +164,7 @@ def admin_lists(user: str = Depends(current_user)):
     if db.role_of(con, user) != "Admin":
         raise HTTPException(403, "Admin only")
     on = {k: set(db.allowed_ids(con, k)) for k in ("file", "recipient")}
-    return {"file": {k: {"label": v["label"], "allowed": k in on["file"], "protected": v["protected"]} for k, v in FILES.items()},
+    return {"file": {k: {"label": v["label"], "allowed": k in on["file"], "protected": v["protected"]} for k, v in FILES.items()} | {k: dict(label=v, allowed=k in on["file"], protected=False) for k,v in db.documents(con).items()},
             "recipient": {k: {"label": v, "allowed": k in on["recipient"]} for k, v in RECIPIENTS.items()}}
 
 
@@ -155,8 +186,8 @@ def _filtered_audit(user, decision, task_id, tool, limit):
 
 @app.get("/api/audit")
 def audit(decision: str | None = None, task_id: int | None = None, tool: str | None = None,
-          limit: int = 100, user: str = Depends(current_user)):
-    return _filtered_audit(user, decision, task_id, tool, max(1, min(limit, 1000)))
+          owner: str | None = None, limit: int = 100, user: str = Depends(current_user)):
+    return db.audit_rows(con,user,max(1,min(limit,1000)),decision,task_id,tool,owner)
 
 
 def _csv_safe(v):
@@ -166,12 +197,12 @@ def _csv_safe(v):
 
 
 @app.get("/api/audit.csv")
-def audit_csv(decision: str | None = None, task_id: int | None = None, tool: str | None = None,
+def audit_csv(owner: str | None = None, decision: str | None = None, task_id: int | None = None, tool: str | None = None,
               user: str = Depends(current_user)):
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["id", "ts", "task_id", "tool", "target", "decision", "reason"])
-    for r in _filtered_audit(user, decision, task_id, tool, 10000):
+    for r in db.audit_rows(con,user,10000,decision,task_id,tool,owner):
         w.writerow([_csv_safe(r[k]) for k in ("id", "ts", "task_id", "tool", "target", "decision", "reason")])
     return Response(buf.getvalue(), media_type="text/csv",
                     headers={"Content-Disposition": "attachment; filename=toolgate_audit.csv"})
@@ -195,6 +226,77 @@ def outbox(user: str = Depends(current_user)):
         t = db.get_task(con, m["task_id"])
         return admin or (t is not None and t["owner"] == user)
     return [m for m in tools.LIVE.outbox if mine(m)]
+
+
+@app.get("/api/tasks/{task_id}/monitor")
+def monitor(task_id: int, user: str = Depends(current_user)):
+    _own_task_or_403(task_id,user)
+    with con.lock:
+        events = con.execute("SELECT event,tool FROM events WHERE task_id=? ORDER BY id DESC LIMIT 100",(task_id,))
+        pending = con.execute("SELECT id,target,args,expires,level,reason FROM pending LEFT JOIN approval_risks ON approval_id=id WHERE owner=? AND task_id=? AND status='pending' AND expires>?",(user,task_id,time.time()))
+        return dict(events=[dict(r) for r in events], pending=[dict(r) | {"args":json.loads(r["args"])} for r in pending],
+                    scope=dict(con.execute("SELECT * FROM scopes WHERE task_id=?",(task_id,)).fetchone()))
+
+
+@app.post("/api/approvals/{approval_id}/{choice}")
+def resolve(approval_id: int, choice: Literal["approve","reject"], user: str = Depends(current_user)):
+    try:
+        return gateway.resolve(con,user,approval_id,choice=="approve")
+    except PermissionError as exc:
+        raise HTTPException(403,str(exc))
+    except ValueError as exc:
+        raise HTTPException(409,str(exc))
+
+
+@app.get("/api/admin/overview")
+def overview(user: str = Depends(current_user)):
+    if db.role_of(con,user)!="Admin":
+        raise HTTPException(403,"Admin only")
+    with con.lock:
+        disabled = {r[0] for r in con.execute("SELECT tool FROM disabled")}
+        return dict(tools={k:k not in disabled for k in REGISTRY},users=[dict(r) for r in con.execute("SELECT username,role FROM users")],
+                    blocked=con.execute("SELECT count(*) FROM audit WHERE decision='BLOCK'").fetchone()[0],
+                    executed=con.execute("SELECT count(*) FROM events WHERE event='TOOL_EXECUTED'").fetchone()[0])
+
+
+@app.post("/api/admin/tools/{tool}")
+def configure_tool(tool: str, enabled: bool, user: str = Depends(current_user)):
+    if db.role_of(con,user)!="Admin":
+        raise HTTPException(403,"Admin only")
+    if tool not in REGISTRY:
+        raise HTTPException(404,"Unknown tool")
+    with con.lock, con:
+        con.execute("DELETE FROM disabled WHERE tool=?" if enabled else "INSERT OR IGNORE INTO disabled VALUES(?)",(tool,))
+    return {"enabled":enabled}
+
+
+class NewUser(BaseModel):
+    username: str = Field(min_length=1,max_length=40,pattern=r"^[a-zA-Z0-9_-]+$")
+    password: str = Field(min_length=10,max_length=128)
+    role: Literal["Admin","Employee"] = "Employee"
+
+
+@app.post("/api/admin/users")
+def add_user(account: NewUser, user: str = Depends(current_user)):
+    with con.lock, con:
+        if db.role_of(con,user)!="Admin":
+            raise HTTPException(403,"Admin only")
+        if db.role_of(con,account.username):
+            raise HTTPException(409,"Username already exists")
+        salt = db.secrets.token_hex(16)
+        con.execute("INSERT INTO users VALUES(?,?,?,?)",(account.username,account.role,salt,db._hash(account.password,salt)))
+    return {"username":account.username,"role":account.role}
+
+
+@app.post("/api/admin/users/{username}")
+def change_role(username: str, role: Literal["Admin","Employee"], user: str = Depends(current_user)):
+    with con.lock, con:
+        if db.role_of(con,user)!="Admin" or username==user:
+            raise HTTPException(403,"Administrator may manage other users")
+        if not con.execute("UPDATE users SET role=? WHERE username=?",(role,username)).rowcount:
+            raise HTTPException(404,"Unknown user")
+        con.execute("DELETE FROM sessions WHERE username=?",(username,))
+    return {"role":role}
 
 
 app.mount("/", StaticFiles(directory="static", html=True), name="static")

@@ -94,9 +94,9 @@ class Pipeline(Base):
         with self.assertRaises(PermissionError):
             pipeline.run(self.con, self.tid, "bob", "replay")
 
-    def test_ollama_unavailable_falls_back(self):
+    def test_ollama_unavailable_reports_error(self):
         out = pipeline.run(self.con, self.tid, "alice", "ollama", model="x")
-        self.assertIn("replay", out["mode"])
+        self.assertEqual(out["status"], "model_error")
 
 
 class Labeled(unittest.TestCase):
