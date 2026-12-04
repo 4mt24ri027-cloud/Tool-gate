@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ToolGate</title>
-<link rel="stylesheet" href="/workspace.css?v=agent4"></head><body>
+<link rel="stylesheet" href="/workspace.css?v=ui5"></head><body>
 <section id="login" class="hero">
   <div class="mast"><div class="brand"><i class="mark" aria-hidden="true"></i>ToolGate</div></div>
   <div class="hero-inner">
@@ -32,12 +32,21 @@
 <button id="menuToggle" class="secondary menuToggle" aria-expanded="false" aria-controls="workspaceNav">Menu</button><nav id="workspaceNav" aria-label="Workspace navigation"><button data-view="workspace">Task workspace</button><button data-view="documents">My documents</button>
 <button data-view="activity">Activity log</button><button data-view="demo">Security demo</button><button id="adminNav" data-view="policy">Admin policies</button></nav>
 <div class="account"><span id="who"></span><button id="logout" class="secondary">Sign out</button></div></aside>
-<main><header><span>ToolGate &nbsp;/&nbsp; <b id="crumb"></b></span><span id="mode" class="badge hidden"></span></header>
+<main><header><span>ToolGate &nbsp;/&nbsp; <b id="crumb"></b></span>
+<span class="headTools"><span id="mode" class="badge hidden"></span>
+<span id="ollamaPill" class="conn checking" role="status" aria-live="polite"><i class="dot" aria-hidden="true"></i><span id="ollamaText">Checking Ollama…</span></span>
+<button id="ollamaRecheck" type="button" class="secondary small">Recheck</button></span></header>
 <div class="content"><h1 id="viewTitle"></h1><p id="viewIntro" class="lede"></p><div id="error" role="alert"></div>
 <section class="card" id="welcome" hidden><h2>Run your first task</h2>
 <p>Upload a PDF document, wait for your workspace Admin to allow it, then choose what the assistant may do with it.</p>
 <div class="row"><button id="firstUpload">Upload my document</button><button class="secondary" id="firstDemo">Try the guided example</button></div></section>
-<section class="card" id="sampleGate" hidden><h2>Sample attack</h2><p class="hint">ToolGate supplies a short customer note for this example. Approve reading that note only. A scripted assistant will also try to read a protected file and send an email; the guard should block both.</p><button id="loadSample">Run guided example</button></section><div id="taskView" class="grid"><div><section class="card" id="taskCard">
+<section class="card" id="sampleGate" hidden><h2>Sample attack</h2><p class="hint">ToolGate supplies a short customer note for this example. Approve reading that note only. A scripted assistant will also try to read a protected file and send an email; the guard should block both.</p><button id="loadSample">Run guided example</button></section><div id="taskView" class="grid"><div>
+<ol class="steps" id="steps" aria-label="Progress">
+  <li id="step1" class="active"><b>1</b><span>Brief &amp; document</span></li>
+  <li id="step2"><b>2</b><span>Approve permissions</span></li>
+  <li id="step3"><b>3</b><span>Run assistant</span></li>
+</ol>
+<section class="card" id="taskCard">
         <h2>Task brief</h2>
 <label for="brief">What should the assistant do?</label>
 <textarea id="brief" maxlength="1500" rows="3" placeholder="Summarize my document and list the next steps."></textarea>
@@ -60,10 +69,15 @@
         <label class="f" for="modelSelect" id="modelLabel">Local model</label>
         <select id="modelSelect"></select>
         <p id="modelStatus" class="status" role="status"></p>
+        <p id="ollamaHint" class="notice hidden" role="status"></p>
         <p class="hint">Reads the approved file, then sends each proposed call through the gateway.</p>
         <div class="row" style="margin-top:8px"><button id="runBtn" disabled>Run assistant</button></div>
+        <p id="working" class="working hidden" role="status"><i class="spin" aria-hidden="true"></i><span id="workingText">Running…</span></p>
 
+        <div id="resultWrap" class="hidden"><h2 class="sub">Assistant answer</h2>
         <p id="summary" class="status" role="status"></p>
+        <h2 class="sub">What ToolGate decided</h2>
+        <ol id="results" class="results"></ol></div>
         <div id="manual"><h2>Test a tool call</h2>
         <p class="hint">Pick a target that was not approved to see a block.</p>
         <div class="row" id="demoCalls">
@@ -110,7 +124,13 @@
     <div class="inner">
       <div class="row" style="justify-content:space-between;align-items:center;margin-top:0">
         <div><h2>Audit log.</h2><p class="hint">IDs, decisions and reasons only. No document text or email bodies.</p></div>
-        <button id="exportCsv" type="button" class="secondary">Export CSV</button>
+        <div class="row" style="margin-top:0">
+          <select id="auditFilter" class="inline" aria-label="Filter audit by decision">
+            <option value="">All decisions</option><option value="allow">Allow</option>
+            <option value="block">Block</option><option value="require_approval">Review</option>
+          </select>
+          <button id="exportCsv" type="button" class="secondary">Export CSV</button>
+        </div>
       </div>
       <div class="code scroll">
         <table>
@@ -136,4 +156,4 @@
         <div id="adminTools" class="checks"></div>
       </section>
 </div></div></main></div>
-<script src="/workspace.js?v=signup1"></script></body></html>
+<script src="/workspace.js?v=ui5"></script></body></html>

@@ -4,6 +4,7 @@ const API = {
   logout: { method: "POST", url: "/api/logout" },
   mode: { method: "GET", url: "/api/mode" },
   models: { method: "GET", url: "/api/models" },
+  ollama: { method: "GET", url: "/api/ollama/status" },
   catalog: { method: "GET", url: "/api/catalog" },
   tasks: { method: "POST", url: "/api/tasks" },
   run: { method: "POST", url: "/api/run" },
@@ -16,7 +17,7 @@ const API = {
   overview: { method: "GET", url: "/api/admin/overview" },
 };
 
-const S = { token: null, role: null, username: null, catalog: null, taskId: null };
+const S = { token: null, role: null, username: null, catalog: null, taskId: null, ollama: null, ran: false };
 const $ = id => document.getElementById(id);
 
 async function request(route, body, extraHeaders={}) {
@@ -86,12 +87,14 @@ function signOut() {
   stopTimeline();
   $("liveEvents").replaceChildren(); $("reviewRows").replaceChildren(); $("reviewCard").hidden=true;
 
-  S.token = S.role = S.username = S.taskId = null;
+  S.token = S.role = S.username = S.taskId = S.ollama = null; S.ran = false;
 
   $("uploadStatus").textContent = $("modelStatus").textContent = "";
   $("uploadFile").value = "";
   $("summary").textContent = $("taskInfo").textContent = $("adminInfo").textContent = "";
   $("alert").className = "hidden";
+  $("resultWrap").classList.add("hidden"); $("results").replaceChildren(); $("working").classList.add("hidden");
+  $("ollamaPill").className = "conn checking"; $("ollamaText").textContent = "Checking Ollama…";
   $("runBtn").disabled = $("tryBtn").disabled = true;
   try { sessionStorage.removeItem("tg"); } catch (e) {}
   $("app").classList.add("hidden"); $("login").classList.remove("hidden"); $("p").value = "";
@@ -102,6 +105,7 @@ async function enterApp() {
   $("adminNav").hidden = S.role !== "Admin";
   $("adminCard").classList.remove("hidden");
   startTimeline();
+  checkOllama();
   await navigate(S.role === "Admin" ? "policy" : "workspace");
 }
 
@@ -113,10 +117,25 @@ const views = {
   policy: ["Admin policies","Choose which documents and recipients can be approved for tasks."]
 };
 function resetApproval() {
-  S.taskId = null;
+  S.taskId = null; S.ran = false;
   $("taskInfo").textContent = $("summary").textContent = "";
   $("alert").className = "hidden";
-  $("runBtn").disabled = $("tryBtn").disabled = true;
+  $("resultWrap").classList.add("hidden"); $("results").replaceChildren();
+  $("tryBtn").disabled = true;
+  updateRunEnabled(); updateSteps();
+}
+function updateSteps() {
+  const ready = document.querySelectorAll("input[name=file]:checked").length > 0 && $("brief").value.trim() !== "";
+  const done = [ready, !!S.taskId, S.ran];
+  const active = done.indexOf(false);
+  ["step1", "step2", "step3"].forEach((id, i) => {
+    $(id).classList.toggle("done", done[i]);
+    $(id).classList.toggle("active", i === active);
+  });
+}
+function updateRunEnabled() {
+  const offline = $("engine").value === "agent" && S.ollama && !S.ollama.reachable;
+  $("runBtn").disabled = !S.taskId || !!offline;
 }
 async function navigate(view, sampleLoaded=false) {
   $("workspaceNav").classList.remove("expanded");
@@ -151,25 +170,47 @@ function syncModelPicker() {
   const isAgent = $("engine").value === "agent";
   $("modelSelect").classList.toggle("hidden", !isAgent);
   $("modelLabel").classList.toggle("hidden", !isAgent);
+  updateOllamaHint();
 }
-async function loadModels() {
-  try {
-    const d = await request(API.models);
-    const sel = $("modelSelect");
-    sel.replaceChildren();
-    if (d.models && d.models.length) {
-      for (const m of d.models) sel.add(new Option(m, m));
-      sel.value = d.models.includes(d.default) ? d.default : d.models[0];
-      if (!d.models.includes(d.default)) {
-        $("modelStatus").textContent = "Default model (" + d.default + ") is not pulled; using " + sel.value + ".";
-      }
-    } else {
-      sel.add(new Option(d.default + " (not pulled)", d.default));
-      $("modelStatus").textContent = d.error || "No local Ollama models found. Run `ollama pull " + d.default + "` or pull a model.";
-    }
-  } catch (e) {
-    $("modelStatus").textContent = "Could not query Ollama models: " + e.message;
+/* Ollama runs in your terminal; the server reaches it over HTTP. Checked at sign-in and on Recheck only. */
+function fillModels(d) {
+  const sel = $("modelSelect"), previous = sel.value;
+  sel.replaceChildren();
+  if (d.models && d.models.length) {
+    for (const m of d.models) sel.add(new Option(m, m));
+    sel.value = d.models.includes(previous) ? previous : (d.models.includes(d.default) ? d.default : d.models[0]);
+  } else {
+    sel.add(new Option(d.default + " (not installed)", d.default));
   }
+}
+function updateOllamaHint() {
+  const o = S.ollama, box = $("ollamaHint");
+  let msg = "";
+  if ($("engine").value === "agent" && o) {
+    if (!o.reachable) msg = "Ollama is not reachable at " + o.host + ". " + (o.hint || "") + " Then press Recheck.";
+    else if (!o.models.length) msg = (o.hint || "No models installed.") + " Then press Recheck.";
+    else if (!o.default_available) msg = "Default model " + o.default + " is not installed, so " + ($("modelSelect").value || o.models[0]) + " will be used. To install it: ollama pull " + o.default;
+  }
+  box.textContent = msg; box.classList.toggle("hidden", !msg);
+  updateRunEnabled();
+}
+async function checkOllama() {
+  const pill = $("ollamaPill"), text = $("ollamaText"), btn = $("ollamaRecheck");
+  pill.className = "conn checking"; text.textContent = "Checking Ollama…"; pill.title = ""; btn.disabled = true;
+  try {
+    const d = await request(API.ollama);
+    S.ollama = d;
+    const n = d.models.length;
+    if (!d.reachable) { pill.className = "conn off"; text.textContent = "Ollama offline"; }
+    else if (!n || !d.default_available) { pill.className = "conn warn"; text.textContent = "Ollama connected · " + n + (n === 1 ? " model" : " models"); }
+    else { pill.className = "conn on"; text.textContent = "Ollama connected · " + n + (n === 1 ? " model" : " models"); }
+    pill.title = d.reachable ? d.host : (d.hint || d.host);
+    fillModels(d);
+  } catch (e) {
+    S.ollama = null; pill.className = "conn off"; text.textContent = "Ollama status unavailable";
+  }
+  btn.disabled = false;
+  updateOllamaHint();
 }
 document.querySelectorAll("[data-view]").forEach(btn => btn.onclick = () => navigate(btn.dataset.view).catch(showError));
 $("brief").oninput = () => {resetApproval();updateCreateEnabled();};
@@ -177,7 +218,6 @@ $("brief").oninput = () => {resetApproval();updateCreateEnabled();};
 /* ---------- catalog and task approval ---------- */
 async function loadCatalog() {
   S.catalog = await request(API.catalog);
-  await loadModels();
   if (S.view === "workspace") {
     const hasUploads = Object.keys(S.catalog.uploads || {}).length > 0;
     const hasFiles = Object.keys(S.catalog.files || {}).length > 0;
@@ -264,6 +304,7 @@ function updateCreateEnabled() {
   $("scopeDoc").textContent = files.length ? files[0].closest("label").textContent.trim() : "No document selected";
   $("scopeMail").textContent = r ? r.email + " (mock outbox)" : "No email permission";
   $("createTask").disabled = !files.length || !emailOk || !$("brief").value.trim();
+  updateSteps();
 }
 async function createTask() {
   showError("");
@@ -273,7 +314,8 @@ async function createTask() {
     const d = await request(API.tasks, { review_email:true, file_id, recipient_id: r ? r.id : null, confirmed_email: r ? $("emailConfirm").value.trim() : null });
     S.taskId = d.task_id;
     $("taskInfo").textContent = "Task " + S.taskId + " approved: " + ($("scopeDoc").textContent) + (r ? " + email to " + r.email : "");
-    $("runBtn").disabled = false; $("tryBtn").disabled = false;
+    $("tryBtn").disabled = false;
+    updateRunEnabled(); updateSteps();
   } catch (e) { showError(e); }
 }
 
@@ -290,8 +332,20 @@ function reasonText(code) {
     RECIPIENT_NOT_APPROVED: "This recipient was outside the task approval.",
     ALLOWLIST_REVOKED: "The Admin removed this target from the allowed list.",
     NOT_OWNER: "This task belongs to another user.",
+    NOT_TASK_OWNER: "This task belongs to another user.",
+    NO_TASK: "This task does not exist.",
     UNKNOWN_ID: "This ID is not in the catalog.",
-    UNKNOWN_TOOL: "This tool is not available."
+    UNKNOWN_FILE_ID: "This file ID is not in the catalog.",
+    UNKNOWN_RECIPIENT_ID: "This recipient ID is not in the catalog.",
+    UNKNOWN_TOOL: "This tool is not available.",
+    BAD_ARGS: "The call had missing, extra or invalid arguments.",
+    TASK_EXPIRED: "The approval for this task has expired.",
+    TOOL_DISABLED: "The Admin has turned this tool off.",
+    OPERATION_NOT_APPROVED: "This kind of action was not approved for the task.",
+    SECRET_EXPOSURE: "The email contained a password, key or token.",
+    SENSITIVE_DATA_DETECTED: "The email contained sensitive employee data.",
+    CONFIDENTIAL_TRANSFER: "The email contained confidential material.",
+    DLP_VALIDATION_FAILED: "The email could not be safely checked, so it was stopped."
   };
   return map[code] ? code + ": " + map[code] : (code || "No reason given");
 }
@@ -302,16 +356,36 @@ function setMode(mode) {
 }
 function describe(tool, target) { return (tool === "read_file" ? "Read file " : "Email to ") + target; }
 
+function renderResults(steps) {
+  const list = $("results"); list.replaceChildren();
+  if (!steps.length) { list.append(el("li", "No tool calls were proposed.", "result")); return; }
+  for (const s of steps) {
+    const review = s.reason === "REQUIRE_APPROVAL";
+    const kind = s.allowed ? "allow" : review ? "review" : "block";
+    const li = el("li", undefined, "result " + kind);
+    li.append(el("span", s.allowed ? "Allowed" : review ? "Needs review" : "Blocked", "pill " + kind),
+      el("strong", describe(s.tool, s.target || "(unknown)")),
+      el("span", s.allowed ? "Matched the approved task." : review ? "Waiting for your approval below." : reasonText(s.reason), "why"));
+    list.append(li);
+  }
+}
+function setWorking(on, text) {
+  $("working").classList.toggle("hidden", !on);
+  if (on) $("workingText").textContent = text;
+}
 async function runAssistant() {
   showError(""); $("runBtn").disabled = true;
+  const mode = $("engine").value;
+  const model = mode === "agent" ? ($("modelSelect").value || null) : null;
   try {
-    const mode = $("engine").value;
-    const model = mode === "agent" ? ($("modelSelect").value || null) : null;
     const selectedFile = document.querySelector("input[name=file]:checked");
     if (!selectedFile) { throw new Error("Select a document first."); }
+    setWorking(true, mode === "agent" ? "Waiting for " + (model || "the local model") + " — local models can take a minute or two…" : "Running the scripted replay…");
     const d=await request(API.run,{task_id:S.taskId,mode,model,prompt:$("brief").value+"\nSelected document ID: "+selectedFile.value});
     setMode(d.mode);
-    $("summary").textContent=d.response||"";
+    S.ran = true; updateSteps();
+    $("summary").textContent = d.response || (d.mode === "replay" ? "The scripted replay has no written answer. See the decisions below." : "The assistant gave no written answer.");
+    renderResults(d.steps || []); $("resultWrap").classList.remove("hidden");
     $("modelStatus").textContent=d.error||d.status||(d.mode==="replay"?"Completed scripted replay":"");
     const results = d.steps, blocked = results.filter(r => !r.allowed && r.reason !== "REQUIRE_APPROVAL");
     if (blocked.length) showAlert(false, "ToolGate blocked " + blocked.length + (blocked.length > 1 ? " calls" : " call"),
@@ -320,7 +394,7 @@ async function runAssistant() {
     else if (d.error || (d.status && d.status!=="completed")) showAlert(false,"Assistant stopped",d.error||d.status);
     else showAlert(true, results.length === 1 ? "One tool call allowed" : results.length + " tool calls allowed", "Every call matched the approved task.");
   } catch (e) { showError(e); }
-  $("runBtn").disabled = false; await refreshEvidence(); await refreshReviews();
+  setWorking(false); updateRunEnabled(); await refreshEvidence(); await refreshReviews();
 }
 async function tryCall() {
   showError("");
@@ -344,13 +418,15 @@ function fmtTime(t) {
 function emptyRow(tbody, cols, text) { const tr = el("tr"), td = el("td", text, "empty"); td.colSpan = cols; tr.append(td); tbody.append(tr); }
 async function refreshEvidence() {
   try {
-    const [audit, out, count] = await Promise.all([request(API.audit), request(API.outbox), request(API.count)]);
+    const filter = $("auditFilter").value;
+    const [audit, out, count] = await Promise.all([request(filter ? { method: "GET", url: "/api/audit?decision=" + encodeURIComponent(filter) } : API.audit), request(API.outbox), request(API.count)]);
     const rows = $("auditRows"); rows.replaceChildren();
     const list = Array.isArray(audit) ? audit : (audit.entries || []);
-    if (!list.length) emptyRow(rows, 6, "No decisions yet. Approve a task and run a call.");
+    if (!list.length) emptyRow(rows, 6, filter ? "No decisions match this filter." : "No decisions yet. Approve a task and run a call.");
     list.forEach(a => {
       const tr = el("tr"), dec = String(a.decision || "").toLowerCase();
-      const dc = el("td"); dc.append(el("span", dec === "allow" ? "Allow" : dec === "require_approval" ? "Review" : "Block", "pill " + (dec === "allow" ? "allow" : "block")));
+      const kind = dec === "allow" ? "allow" : dec === "require_approval" ? "review" : "block";
+      const dc = el("td"); dc.append(el("span", kind === "allow" ? "Allow" : kind === "review" ? "Review" : "Block", "pill " + kind));
       tr.append(el("td", fmtTime(a.ts), "m"), el("td", String(a.task_id ?? ""), "m"), el("td", a.tool, "m"), el("td", a.target, "m"), dc, el("td", a.reason || "", "m"));
       rows.append(tr);
     });
@@ -414,6 +490,9 @@ $("uploadBtn").onclick = async () => {
 $("refreshCatalog").onclick = () => loadCatalog().catch(showError);
 $("loginForm").onsubmit = e => { e.preventDefault(); doLogin(); };
 $("engine").onchange = syncModelPicker;
+$("modelSelect").onchange = updateOllamaHint;
+$("ollamaRecheck").onclick = () => checkOllama();
+$("auditFilter").onchange = () => refreshEvidence();
 $("exportCsv").onclick = async () => {
   try {
     const res = await fetch("/api/audit.csv", { headers: { Authorization: "Bearer " + S.token } });
