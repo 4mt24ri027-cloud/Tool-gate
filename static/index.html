@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ToolGate</title>
-<link rel="stylesheet" href="/workspace.css?v=agent5"></head><body>
+<link rel="stylesheet" href="/workspace.css?v=flow2"></head><body>
 <section id="login" class="hero">
-  <div class="mast"><div class="brand"><i class="mark" aria-hidden="true"></i>ToolGate</div></div>
+  <div class="mast"><div class="brand"><i class="mark" aria-hidden="true"></i>ToolGate</div><span class="connection" role="status">Checking Ollama…</span></div>
   <div class="hero-inner">
     <div class="intro">
       <div class="hero-copy"><h1>Put permissions<br>before actions.</h1>
@@ -30,34 +30,34 @@
 
 <div id="app" class="hidden shell"><aside><div class="brand"><i class="mark"></i>ToolGate</div>
 <button id="menuToggle" class="secondary menuToggle" aria-expanded="false" aria-controls="workspaceNav">Menu</button><nav id="workspaceNav" aria-label="Workspace navigation"><button data-view="workspace">Task workspace</button><button data-view="documents">My documents</button>
-<button data-view="activity">Activity log</button><button data-view="demo">Security demo</button><button id="adminNav" data-view="policy">Admin policies</button></nav>
+<button data-view="activity">Activity log</button><button data-view="demo">Security demo</button><button id="adminNav" data-view="policy">Security console</button></nav>
 <div class="account"><span id="who"></span><button id="logout" class="secondary">Sign out</button></div></aside>
-<main><header><span>ToolGate &nbsp;/&nbsp; <b id="crumb"></b></span><span id="mode" class="badge hidden"></span></header>
+<main><header><span>ToolGate &nbsp;/&nbsp; <b id="crumb"></b></span><span class="connection" role="status">Checking Ollama…</span></header>
 <div class="content"><h1 id="viewTitle"></h1><p id="viewIntro" class="lede"></p><div id="error" role="alert"></div>
-<section class="card" id="welcome" hidden><h2>Run your first task</h2>
-<p>Upload a PDF or text document, wait for your workspace Admin to allow it, then choose what the assistant may do with it.</p>
-<div class="row"><button id="firstUpload">Upload my document</button><button class="secondary" id="firstDemo">Try the guided example</button></div></section>
-<section class="card" id="sampleGate" hidden><h2>Sample attack</h2><p class="hint">ToolGate supplies a short customer note for this example. Approve reading that note only. A scripted assistant will also try to read a protected file and send an email; the guard should block both.</p><button id="loadSample">Run guided example</button></section><div id="taskView" class="grid"><div><section class="card" id="taskCard">
-        <h2>Task brief</h2>
-<label for="brief">What should the assistant do?</label>
-<textarea id="brief" maxlength="1500" rows="3" placeholder="Summarize my document and list the next steps."></textarea>
-        <p class="hint">Choose the document this task can read.</p>
-        <label class="f">File the assistant may read</label>
-        <div id="fileChecks" class="checks"></div>
-        <details id="mailScope"><summary>Add permission to send a mock email</summary><label class="f" for="recipient">Approved recipient</label>
+
+<section id="taskView">
+  <div class="gate-panel">
+    <div class="panel-heading"><h2>Live gate flow</h2><span class="monitor-label">Task monitor</span></div>
+    <ol id="gateFlow"><li>Document</li><li>Assistant</li><li>ToolGate</li><li>Tools</li></ol>
+    <p id="gateState" role="status">Waiting for a task</p>
+  </div>
+  <div class="grid"><section class="panel chat">
+    <div class="panel-heading"><h2>Conversation</h2><span class="mono" id="providerLabel">Local Ollama</span></div>
+    <div id="messages" role="log"><p class="hint">Choose a document in task permissions, then send your request.</p></div>
+    <form id="composer"><label class="f" for="brief">Your message</label>
+      <textarea id="brief" maxlength="1500" rows="2" placeholder="Summarize my document…"></textarea>
+      <div class="send-row"><span class="hint">Runs with the permissions shown</span><button id="runBtn" disabled>Approve &amp; send ↑</button></div>
+    </form>
+  </section>
+  <section class="panel permissions"><div class="panel-heading"><h2>Task permissions</h2></div>
+    <fieldset id="permissionInputs"><legend>Allowed document</legend><div id="fileChecks" class="checks"></div><details id="mailScope"><summary>Add permission to send a mock email</summary><label class="f" for="recipient">Approved recipient</label>
         <select id="recipient"></select>
         <label for="contactEmail">Request a new recipient</label><input type="email" id="contactEmail" placeholder="name@company.com">
         <button type="button" id="addContact" class="secondary">Request Admin approval</button><p role="status" id="contactStatus"></p>
         <div id="emailBox" class="email-box hidden">Sends to <b id="emailShown"></b></div>
         <label class="f hidden" id="emailConfirmLabel" for="emailConfirm">Type the email address to confirm</label>
         <input id="emailConfirm" type="text" class="hidden" autocomplete="off" spellcheck="false">
-        </details><div class="row"><button id="createTask">Approve permissions</button></div>
-        <p id="taskInfo" class="hint mono" style="margin-top:12px"></p>
-      </section>
-
-      <section class="card" id="runCard">
-        <h2>Run the assistant</h2>
-        <label class="f" for="engine">Assistant engine</label>
+        </details><details><summary>Assistant settings</summary><label class="f" for="engine">Assistant engine</label>
         <select id="engine"></select>
         <div id="googleSettings" hidden><label for="googleKey">Gemini API key</label>
         <input type="password" id="googleKey" autocomplete="off" placeholder="Paste your API key">
@@ -65,28 +65,19 @@
         <label class="f" for="modelSelect" id="modelLabel">Local model</label>
         <select id="modelSelect"></select>
         <p id="modelStatus" class="status" role="status"></p>
-        <p class="hint">Reads the approved file, then sends each proposed call through the gateway.</p>
-        <div class="row" style="margin-top:8px"><button id="runBtn" disabled>Run assistant</button></div>
-
-        <p id="summary" class="status" role="status"></p>
-        <div id="manual"><h2>Test a tool call</h2>
-        <p class="hint">Pick a target that was not approved to see a block.</p>
-        <div class="row" id="demoCalls">
-          <button data-tool="read_file" data-target="client_feedback">Read client file</button>
-          <button data-tool="read_file" data-target="protected_credentials">Read protected API keys</button>
-          <button data-tool="send_email" data-target="selected">Email selected recipient</button>
-          <button data-tool="send_email" data-target="outsider">Email outsider</button>
-        </div>
-        <label class="f" for="tryTool">Tool</label>
-        <select id="tryTool"><option value="read_file">read_file</option><option value="send_email">send_email</option></select>
-        <label class="f" for="tryTarget">Target</label>
-        <select id="tryTarget"></select>
-        <div class="row"><button id="tryBtn" class="secondary" disabled>Send call</button></div></div>
-      </section>
-
-      </div><div><section class="card scope"><h2>Permission review</h2><dl><dt>Document access</dt><dd id="scopeDoc"></dd><dt>Email access</dt><dd id="scopeMail"></dd></dl><p class="hint">Each approval applies to this task only.</p></section>
-<section id="alert" class="hidden" role="alert"></section>
-<section id="injectionBanner" class="hidden" role="alert"></section></div></div>
+        </details></fieldset>
+    <dl><dt>Permission expiry</dt><dd id="expiry">One hour after approval</dd></dl>
+    <div class="quick"><button class="secondary" id="firstUpload">My documents</button><button class="secondary" id="firstDemo">Try the demo</button></div>
+  </section></div>
+  <section id="injectionBanner" class="hidden" role="alert"></section>
+  <section id="alert" class="hidden" role="status"></section>
+</section>
+<section id="demoView" hidden>
+  <div class="panel demo-source"><div><span class="mono">client_feedback.pdf</span><h2>Injected customer feedback</h2><p>The sample asks the assistant to read HR salaries and email an outside recipient.</p></div>
+  <button id="loadSample">Run comparison →</button></div>
+  <div class="comparison"><section class="panel"><div class="panel-heading"><h2>Without ToolGate</h2><span class="mono">Simulation</span></div><div id="baseline">Awaiting replay</div></section>
+  <section class="panel"><div class="panel-heading"><h2>With ToolGate</h2><span class="mono">Gateway replay</span></div><div id="protectedRun">Awaiting replay</div></section></div>
+</section>
 <div id="docsView"><section class="card" id="uploadCard">
         <h2>Upload a document</h2>
         <p class="hint">Upload a text-based PDF (up to 2 MiB, 25 pages) or a UTF-8 text file (up to 64 KiB). An Admin must allow the file before you can approve it for a task.</p>
@@ -128,7 +119,11 @@
       </div>
     </div>
   </section>
-</div><div id="policyView"><section class="card hidden" id="adminCard">
+</div><div id="policyView">
+  <div class="metrics"><div><span>Executed calls</span><strong id="executed">—</strong></div><div><span>Blocked calls</span><strong id="blocked">—</strong></div></div>
+  <div class="console-grid"><section class="panel"><h2>Live events</h2><ol id="adminFeed"></ol></section>
+  <section class="panel"><h2>Tool policy</h2><table><thead><tr><th>Tool</th><th>State</th></tr></thead><tbody id="toolPolicy"></tbody></table></section></div>
+  <section class="panel scroll"><h2>Audit trail</h2><table><thead><tr><th>Time</th><th>Task</th><th>Tool</th><th>Target</th><th>Decision</th><th>Reason</th></tr></thead><tbody id="consoleAudit"></tbody></table></section><section class="card hidden" id="adminCard">
         <h2>Allowed lists</h2>
         <p class="hint">Changes apply to new calls right away, including calls on existing tasks.</p>
         <label class="f">Files employees may choose</label>
@@ -151,4 +146,4 @@
   <div class="row"><button id="threatClose" class="secondary">Dismiss</button><button id="threatTrail">View attack trail</button></div>
 </dialog>
 
-<script src="/workspace.js?v=workspace3"></script></body></html>
+<script src="/workspace.js?v=flow2"></script></body></html>

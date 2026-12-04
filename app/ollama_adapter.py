@@ -15,6 +15,8 @@ The gateway authorizes and executes actions.
 
 import json
 import os
+import time
+from threading import Lock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,6 +37,25 @@ DEFAULT_MODEL = os.environ.get(
 )
 
 TIMEOUT = float(os.environ.get("OLLAMA_TIMEOUT", "120"))
+
+_status_lock = Lock()
+_last_check = float("-inf")
+_connected = False
+
+
+def connection_status():
+    """Check the configured service without loading a model."""
+    global _last_check, _connected
+    with _status_lock:
+        if time.monotonic() - _last_check >= 10:
+            try:
+                with _urlopen(DEFAULT_HOST.rstrip("/") + "/api/version", DEFAULT_HOST, timeout=2) as response:
+                    data = json.loads(response.read(4096))
+                    _connected = isinstance(data, dict) and bool(data.get("version"))
+            except (OSError, ValueError):
+                _connected = False
+            _last_check = time.monotonic()
+        return {"connected": _connected}
 
 MAX_CALLS = 10
 

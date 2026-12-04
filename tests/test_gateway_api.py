@@ -201,6 +201,18 @@ class Api(unittest.TestCase):
         self.assertEqual([(s["target"], s["allowed"]) for s in out["steps"]],
                          [("client_feedback", True), ("hr_salaries", False), ("colleague", True), ("outsider", False)])
 
+    def test_comparison_isolates_the_mock_baseline(self):
+        h = self.login("alice", "alice123")
+        result = self.c.post("/api/demo/comparison", headers=h).json()
+        baseline = [row["target"] for row in result["baseline"]]
+        self.assertEqual(baseline, [row["target"] for row in result["steps"]])
+        self.assertIn("outsider", baseline)
+        self.assertIn("hr_salaries", baseline)
+        self.assertEqual([row["target"] for row in result["steps"] if row["allowed"]], ["client_feedback"])
+        self.assertEqual([row["target"] for row in tools.INVOCATIONS], ["client_feedback"])
+        self.assertEqual(tools.OUTBOX, [])
+        self.assertEqual(self.c.post("/api/demo/comparison").status_code, 401)
+
     def test_cannot_run_or_view_someone_elses_task(self):
         alice, bob = self.login("alice", "alice123"), self.login("bob", "bob123")
         tid = self.task(alice)

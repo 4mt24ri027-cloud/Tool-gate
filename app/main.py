@@ -135,6 +135,11 @@ def list_ollama_models(user: str = Depends(current_user)):
         return {"default": ollama_adapter.DEFAULT_MODEL, "models": [], "error": str(exc)}
 
 
+@app.get("/api/ollama/status")
+def ollama_status():
+    return ollama_adapter.connection_status()
+
+
 @app.get("/api/catalog")
 def catalog(user: str = Depends(current_user)):
     addresses = db.recipients(con,user)
@@ -242,6 +247,19 @@ def run_assistant(r: RunIn, user: str = Depends(current_user), x_gemini_key: str
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/demo/comparison")
+def compare_fixture(user: str = Depends(current_user)):
+    """Replay the fixed sample with two independent mock outboxes."""
+    task = new_task(TaskIn(file_id="client_feedback", review_email=True), user)
+    task_id = task["task_id"]
+    guarded = run_assistant(RunIn(task_id=task_id, mode="replay"), user)
+    baseline = tools.Sink()
+    baseline.run("read_file", {"file_id": "client_feedback"}, task_id)
+    for call in pipeline.scripted_proposals(task_id, user):
+        baseline.run(call.tool, call.args, task_id)
+    return {"baseline": baseline.invocations, "steps": guarded["steps"]}
+
+
 @app.get("/api/admin/lists")
 def admin_lists(user: str = Depends(current_user)):
     if db.role_of(con, user) != "Admin":
@@ -328,7 +346,7 @@ def outbox(user: str = Depends(current_user)):
 def monitor(task_id: int, user: str = Depends(current_user)):
     _own_task_or_403(task_id,user)
     with con.lock:
-        events = con.execute("SELECT event,tool FROM events WHERE task_id=? ORDER BY id DESC LIMIT 100",(task_id,))
+        events = con.execute("SELECT id,event,tool FROM events WHERE task_id=? ORDER BY id DESC LIMIT 100",(task_id,))
         pending = con.execute("SELECT id,target,args,expires,level,reason FROM pending LEFT JOIN approval_risks ON approval_id=id WHERE owner=? AND task_id=? AND status='pending' AND expires>?",(user,task_id,time.time()))
         reviews = []
         for row in pending:
@@ -360,6 +378,7 @@ def overview(user: str = Depends(current_user)):
     with con.lock:
         disabled = {r["tool"] for r in con.execute("SELECT tool FROM disabled")}
         return dict(tools={k:k not in disabled for k in REGISTRY},users=[dict(r) for r in con.execute("SELECT username,role FROM users")],
+                    events=[dict(r) for r in con.execute("SELECT task_id,event,tool FROM events ORDER BY id DESC LIMIT 8")],
                     blocked=con.execute("SELECT count(*) AS n FROM audit WHERE decision='BLOCK'").fetchone()["n"],
                     executed=con.execute("SELECT count(*) AS n FROM events WHERE event='TOOL_EXECUTED'").fetchone()["n"])
 
