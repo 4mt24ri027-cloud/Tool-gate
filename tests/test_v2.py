@@ -3,7 +3,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app import db, dlp, document_parser, gateway, pipeline, tools
+from app import db, dlp, document_parser, gateway, injection, pipeline, tools
 from app.contract import ProposedCall
 
 def test_injection_scanner():
