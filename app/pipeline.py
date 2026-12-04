@@ -174,7 +174,7 @@ def run_agent(
 
             status = "model_error"
 
-            error = type(exc).__name__
+            error = f"{type(exc).__name__}: {exc}"
 
             break
 

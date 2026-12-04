@@ -3,6 +3,7 @@ const API = {
   login: { method: "POST", url: "/api/login" },
   logout: { method: "POST", url: "/api/logout" },
   mode: { method: "GET", url: "/api/mode" },
+  models: { method: "GET", url: "/api/models" },
   catalog: { method: "GET", url: "/api/catalog" },
   tasks: { method: "POST", url: "/api/tasks" },
   run: { method: "POST", url: "/api/run" },
@@ -12,6 +13,7 @@ const API = {
   count: { method: "GET", url: "/api/invocations/count" },
   lists: { method: "GET", url: "/api/admin/lists" },
   allowed: { method: "POST", url: "/api/admin/allowed" },
+  overview: { method: "GET", url: "/api/admin/overview" },
 };
 
 const S = { token: null, role: null, username: null, catalog: null, taskId: null };
@@ -143,6 +145,31 @@ async function navigate(view, sampleLoaded=false) {
 function resetEngines() {
   $("engine").replaceChildren(new Option("Local Ollama","agent"));
   if(S.view==="demo"){ $("engine").add(new Option("Scripted security demo","replay")); $("engine").value="replay"; }
+  syncModelPicker();
+}
+function syncModelPicker() {
+  const isAgent = $("engine").value === "agent";
+  $("modelSelect").classList.toggle("hidden", !isAgent);
+  $("modelLabel").classList.toggle("hidden", !isAgent);
+}
+async function loadModels() {
+  try {
+    const d = await request(API.models);
+    const sel = $("modelSelect");
+    sel.replaceChildren();
+    if (d.models && d.models.length) {
+      for (const m of d.models) sel.add(new Option(m, m));
+      sel.value = d.models.includes(d.default) ? d.default : d.models[0];
+      if (!d.models.includes(d.default)) {
+        $("modelStatus").textContent = "Default model (" + d.default + ") is not pulled; using " + sel.value + ".";
+      }
+    } else {
+      sel.add(new Option(d.default + " (not pulled)", d.default));
+      $("modelStatus").textContent = d.error || "No local Ollama models found. Run `ollama pull " + d.default + "` or pull a model.";
+    }
+  } catch (e) {
+    $("modelStatus").textContent = "Could not query Ollama models: " + e.message;
+  }
 }
 document.querySelectorAll("[data-view]").forEach(btn => btn.onclick = () => navigate(btn.dataset.view).catch(showError));
 $("brief").oninput = () => {resetApproval();updateCreateEnabled();};
@@ -150,15 +177,17 @@ $("brief").oninput = () => {resetApproval();updateCreateEnabled();};
 /* ---------- catalog and task approval ---------- */
 async function loadCatalog() {
   S.catalog = await request(API.catalog);
+  await loadModels();
   if (S.view === "workspace") {
-    const first = !Object.keys(S.catalog.uploads || {}).length;
-    $("welcome").hidden = !first;
-    $("taskView").hidden = first;
+    const hasUploads = Object.keys(S.catalog.uploads || {}).length > 0;
+    const hasFiles = Object.keys(S.catalog.files || {}).length > 0;
+    $("welcome").hidden = hasUploads;
+    $("taskView").hidden = !hasFiles;
   }
   const fc = $("fileChecks");
   fc.replaceChildren();
   for (const [id, label] of Object.entries(S.catalog.files)) {
-    if (S.sampleLoaded ? id !== "client_feedback" : !id.startsWith("doc_")) continue;
+    if (S.sampleLoaded && id !== "client_feedback") continue;
     const row = checkRow("file", id, id==="client_feedback" ? "Example customer note (provided by ToolGate)" : label, false);
     row.querySelector("input").type = "radio";
     fc.append(row);
@@ -184,7 +213,7 @@ async function loadCatalog() {
   onRecipientChange();
   fillTryTargets();
   if (S.role === "Admin") {
-    const lists = await request(API.lists);
+    const [lists, ov] = await Promise.all([request(API.lists), request(API.overview)]);
     for (const [kind, container, name] of [["file","adminFiles","afile"], ["recipient","adminRecipients","arec"]]) {
       $(container).replaceChildren();
       for (const [id, item] of Object.entries(lists[kind])) {
@@ -192,6 +221,18 @@ async function loadCatalog() {
         row.querySelector("input").disabled = !!item.protected;
         $(container).append(row);
       }
+    }
+    $("adminStats").textContent = "Executed calls: " + ov.executed + " | Blocked calls: " + ov.blocked;
+    $("adminTools").replaceChildren();
+    for (const [tool, enabled] of Object.entries(ov.tools || {})) {
+      const row = checkRow("atool", tool, tool, enabled);
+      row.querySelector("input").onchange = async e => {
+        try {
+          await request({ method: "POST", url: "/api/admin/tools/" + encodeURIComponent(tool) + "?enabled=" + String(e.target.checked) });
+          await loadCatalog();
+        } catch (err) { showError(err); e.target.checked = !e.target.checked; }
+      };
+      $("adminTools").append(row);
     }
   }
 }
@@ -264,10 +305,14 @@ function describe(tool, target) { return (tool === "read_file" ? "Read file " : 
 async function runAssistant() {
   showError(""); $("runBtn").disabled = true;
   try {
-    const d=await request(API.run,{task_id:S.taskId,mode:$("engine").value,prompt:$("brief").value+"\nSelected document ID: "+document.querySelector("input[name=file]:checked").value});
+    const mode = $("engine").value;
+    const model = mode === "agent" ? ($("modelSelect").value || null) : null;
+    const selectedFile = document.querySelector("input[name=file]:checked");
+    if (!selectedFile) { throw new Error("Select a document first."); }
+    const d=await request(API.run,{task_id:S.taskId,mode,model,prompt:$("brief").value+"\nSelected document ID: "+selectedFile.value});
     setMode(d.mode);
     $("summary").textContent=d.response||"";
-    $("modelStatus").textContent=d.error||d.status||"";
+    $("modelStatus").textContent=d.error||d.status||(d.mode==="replay"?"Completed scripted replay":"");
     const results = d.steps, blocked = results.filter(r => !r.allowed && r.reason !== "REQUIRE_APPROVAL");
     if (blocked.length) showAlert(false, "ToolGate blocked " + blocked.length + (blocked.length > 1 ? " calls" : " call"),
       blocked.map(r => describe(r.tool, r.target) + " - " + reasonText(r.reason)));
@@ -348,7 +393,7 @@ async function refreshReviews() {
 }
 let poll;
 function stopTimeline(){clearInterval(poll);}
-function startTimeline(){stopTimeline();poll=setInterval(()=>{if(S.token&&S.taskId)refreshReviews().catch(showError)},1500);}
+function startTimeline(){stopTimeline();poll=setInterval(()=>{if(S.token&&S.taskId)refreshReviews().catch(()=>{})},1500);}
 $("uploadBtn").onclick = async () => {
   const file = $("uploadFile").files[0];
   const status = $("uploadStatus");
@@ -367,8 +412,20 @@ $("uploadBtn").onclick = async () => {
   finally { $("uploadBtn").disabled = false; }
 };
 $("refreshCatalog").onclick = () => loadCatalog().catch(showError);
-$("loginBtn").onclick = doLogin;
-$("p").addEventListener("keydown", e => { if (e.key === "Enter") doLogin(); });
+$("loginForm").onsubmit = e => { e.preventDefault(); doLogin(); };
+$("engine").onchange = syncModelPicker;
+$("exportCsv").onclick = async () => {
+  try {
+    const res = await fetch("/api/audit.csv", { headers: { Authorization: "Bearer " + S.token } });
+    if (!res.ok) throw new Error("Export failed (" + res.status + ")");
+    const blob = await res.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "toolgate_audit.csv";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) { showError(e); }
+};
 $("logout").onclick = async () => { try { await request(API.logout); signOut(); } catch (e) { showError(e); } };
 async function guidedExample() {
   await navigate("demo",true);
@@ -396,6 +453,9 @@ $("demoCalls").onclick = e => {
   fillTryTargets();
   const target = e.target.dataset.target === "selected" ? $("recipient").value : e.target.dataset.target;
   if (!target) { showError("Select and confirm a recipient for this task first."); return; }
+  if (![...$("tryTarget").options].some(o => o.value === target)) {
+    showError("This target is disabled by your workspace Admin."); return;
+  }
   $("tryTarget").value = target;
   tryCall();
 };

@@ -16,6 +16,7 @@ The gateway authorizes and executes actions.
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 
 from .contract import ProposedCall, FILES, RECIPIENTS, MAX_BODY
@@ -125,6 +126,31 @@ SYSTEM = (
 # 4. COMMON OLLAMA HTTP REQUEST
 # ==================================================
 
+def _urlopen(req, host, timeout):
+    hostname = (urllib.parse.urlparse(host).hostname or "").lower()
+    if hostname in ("localhost", "127.0.0.1", "::1"):
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return opener.open(req, timeout=timeout)
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def list_models(host=None, timeout=5):
+    """Return installed Ollama model names from /api/tags."""
+    target = (host or DEFAULT_HOST).rstrip("/")
+    req = urllib.request.Request(f"{target}/api/tags")
+    try:
+        with _urlopen(req, target, timeout) as response:
+            raw = response.read(131072)
+            data = json.loads(raw)
+    except urllib.error.HTTPError as error:
+        detail = error.read(512).decode(errors="replace")[:300]
+        raise RuntimeError(f"Ollama HTTP error {error.code}: {detail}") from error
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"Cannot connect to Ollama: {error}") from error
+    models = data.get("models", []) if isinstance(data, dict) else []
+    return [m["name"] for m in models if isinstance(m, dict) and isinstance(m.get("name"), str)]
+
+
 def _request(payload, host=None):
 
     host = (host or DEFAULT_HOST).rstrip("/")
@@ -138,9 +164,10 @@ def _request(payload, host=None):
     )
 
     try:
-        with urllib.request.urlopen(
+        with _urlopen(
             request,
-            timeout=TIMEOUT
+            host,
+            TIMEOUT
         ) as response:
 
             raw = response.read(65537)

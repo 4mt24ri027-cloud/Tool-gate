@@ -11,7 +11,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
-from . import document_parser, db, gateway, tools, pipeline
+from . import document_parser, db, gateway, tools, pipeline, ollama_adapter
 from .contract import FILES, RECIPIENTS, ProposedCall
 
 MODE = os.environ.get("TOOLGATE_MODE", "replay")
@@ -58,6 +58,7 @@ class CallIn(BaseModel):
 class RunIn(BaseModel):
     prompt: str = Field(default=pipeline.DEFAULT_PROMPT, min_length=1, max_length=4000)
     mode: Literal["agent", "replay"] | None = None
+    model: str | None = Field(default=None, max_length=120)
     task_id: int
 
 
@@ -91,6 +92,15 @@ def logout(authorization: str = Header(), user: str = Depends(current_user)):
 @app.get("/api/mode")
 def mode():
     return {"mode": MODE}
+
+
+@app.get("/api/models")
+def list_ollama_models(user: str = Depends(current_user)):
+    try:
+        models = ollama_adapter.list_models()
+        return {"default": ollama_adapter.DEFAULT_MODEL, "models": models, "error": None}
+    except Exception as exc:
+        return {"default": ollama_adapter.DEFAULT_MODEL, "models": [], "error": str(exc)}
 
 
 @app.get("/api/catalog")
@@ -169,7 +179,7 @@ def run_assistant(r: RunIn, user: str = Depends(current_user)):
     try:
         pipeline.verify_task(con,r.task_id,user)
         gateway.event(con,r.task_id,"TASK_STARTED")
-        result = pipeline.run(con, r.task_id, user, r.mode or MODE, prompt=r.prompt)
+        result = pipeline.run(con, r.task_id, user, r.mode or MODE, model=r.model, prompt=r.prompt)
         status = result.get("status","completed")
         gateway.event(con,r.task_id,{"completed":"TASK_COMPLETED","approval_required":"APPROVAL_REQUIRED","model_error":"MODEL_ERROR","execution_error":"TOOL_FAILED"}.get(status,"LIMIT" if "limit" in status else "MODEL_ERROR"))
         return result

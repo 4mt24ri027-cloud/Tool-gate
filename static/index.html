@@ -14,11 +14,13 @@
       <div class="geometry" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     </div><div class="card large">
       <h2 id="authTitle">Sign in</h2>
-      <label class="f" for="u">Username</label>
-      <input id="u" type="text" autocomplete="username">
-      <label class="f" for="p">Password</label>
-      <input id="p" type="password" autocomplete="current-password">
-      <div class="row"><button id="loginBtn">Sign in</button><button id="authSwitch" class="secondary">Create account</button></div>
+      <form id="loginForm">
+        <label class="f" for="u">Username</label>
+        <input id="u" type="text" autocomplete="username">
+        <label class="f" for="p">Password</label>
+        <input id="p" type="password" autocomplete="current-password">
+        <div class="row"><button id="loginBtn" type="submit">Sign in</button><button id="authSwitch" type="button" class="secondary">Create account</button></div>
+      </form>
       <p id="authHint" class="hint">Demo sign-in: alice / alice123 or root / root123.</p>
       <div id="loginError" role="alert"></div>
     </div>
@@ -55,6 +57,8 @@
         <h2>Run the assistant</h2>
         <label class="f" for="engine">Assistant engine</label>
         <select id="engine"><option value="replay">Scripted replay</option></select>
+        <label class="f" for="modelSelect" id="modelLabel">Local model</label>
+        <select id="modelSelect"></select>
         <p id="modelStatus" class="status" role="status"></p>
         <p class="hint">Reads the approved file, then sends each proposed call through the gateway.</p>
         <div class="row" style="margin-top:8px"><button id="runBtn" disabled>Run assistant</button></div>
@@ -104,8 +108,10 @@
 
   <section class="band-dark">
     <div class="inner">
-      <h2>Audit log.</h2>
-      <p class="hint">IDs, decisions and reasons only. No document text or email bodies.</p>
+      <div class="row" style="justify-content:space-between;align-items:center;margin-top:0">
+        <div><h2>Audit log.</h2><p class="hint">IDs, decisions and reasons only. No document text or email bodies.</p></div>
+        <button id="exportCsv" type="button" class="secondary">Export CSV</button>
+      </div>
       <div class="code scroll">
         <table>
           <thead><tr><th>Time</th><th>Task</th><th>Tool</th><th>Target</th><th>Decision</th><th>Reason</th></tr></thead>
@@ -123,6 +129,11 @@
         <div id="adminRecipients" class="checks"></div>
         <div class="row"><button id="saveAllowed">Save lists</button></div>
         <p id="adminInfo" class="hint" style="margin-top:12px"></p>
+      </section>
+      <section class="card" id="adminOverviewCard">
+        <h2>Tools &amp; overview</h2>
+        <p id="adminStats" class="hint"></p>
+        <div id="adminTools" class="checks"></div>
       </section>
 </div></div></main></div>
 <script src="/workspace.js?v=signup1"></script></body></html>
