@@ -1,5 +1,11 @@
 """OWNER: Person B (Anish) - SQLite storage, sessions, roles, task approvals, audit log."""
-import sqlite3, time, hashlib, hmac, secrets
+import hashlib
+import hmac
+import secrets
+import sqlite3
+import time
+from functools import wraps
+from threading import RLock
 from .contract import FILES, RECIPIENTS
 
 SCHEMA = """
@@ -18,8 +24,23 @@ SESSION_TTL = 8 * 3600
 DEMO_ACCOUNTS = [("alice", "Employee", "alice123"), ("bob", "Employee", "bob123"), ("root", "Admin", "root123")]
 
 
+class _Connection(sqlite3.Connection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.lock = RLock()
+
+
+def _serialized(operation):
+    """FastAPI shares one connection. Keep each operation within one request."""
+    @wraps(operation)
+    def wrapped(con, *args, **kwargs):
+        with con.lock:
+            return operation(con, *args, **kwargs)
+    return wrapped
+
+
 def connect(path=":memory:"):
-    con = sqlite3.connect(path, check_same_thread=False)
+    con = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
     return con
@@ -29,17 +50,22 @@ def _hash(pw, salt_hex):
     return hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt_hex), 100_000).hex()
 
 
+@_serialized
 def seed(con):
-    for user, role, pw in DEMO_ACCOUNTS:
-        salt = secrets.token_hex(8)
-        con.execute("INSERT OR IGNORE INTO users VALUES(?,?,?,?)", (user, role, salt, _hash(pw, salt)))
-    con.executemany("INSERT OR IGNORE INTO allowed VALUES(?,?)",
-                    [("file", "client_feedback"), ("file", "team_notes"),
-                     ("recipient", "colleague"), ("recipient", "other_colleague")])
-    con.commit()
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        if con.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+            return
+        for user, role, pw in DEMO_ACCOUNTS:
+            salt = secrets.token_hex(16)
+            con.execute("INSERT INTO users VALUES(?,?,?,?)", (user, role, salt, _hash(pw, salt)))
+        con.executemany("INSERT INTO allowed VALUES(?,?)",
+                        [("file", "client_feedback"), ("file", "team_notes"),
+                         ("recipient", "colleague"), ("recipient", "other_colleague")])
 
 
 # ---------- identity ----------
+@_serialized
 def login(con, username, password):
     """Returns (token, role) or None. Identity then comes from the token, never from the client."""
     r = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
@@ -51,6 +77,7 @@ def login(con, username, password):
     return token, r["role"]
 
 
+@_serialized
 def user_for_token(con, token):
     r = con.execute("SELECT username, created FROM sessions WHERE token=?", (token,)).fetchone()
     if not r or time.time() - r["created"] > SESSION_TTL:
@@ -58,20 +85,24 @@ def user_for_token(con, token):
     return r["username"]
 
 
+@_serialized
 def role_of(con, user):
     r = con.execute("SELECT role FROM users WHERE username=?", (user,)).fetchone()
     return r["role"] if r else None
 
 
 # ---------- allowed lists (Admin) ----------
+@_serialized
 def allowed_ids(con, kind):
     return [r["target_id"] for r in con.execute("SELECT target_id FROM allowed WHERE kind=?", (kind,))]
 
 
+@_serialized
 def is_allowlisted(con, kind, target_id):
     return con.execute("SELECT 1 FROM allowed WHERE kind=? AND target_id=?", (kind, target_id)).fetchone() is not None
 
 
+@_serialized
 def set_allowed(con, actor, kind, ids):
     """Admin only. Employees get PermissionError."""
     if role_of(con, actor) != "Admin":
@@ -79,35 +110,43 @@ def set_allowed(con, actor, kind, ids):
     if kind not in ("file", "recipient"):
         raise ValueError("kind must be file or recipient")
     catalog = FILES if kind == "file" else RECIPIENTS
-    con.execute("DELETE FROM allowed WHERE kind=?", (kind,))
-    con.executemany("INSERT INTO allowed VALUES(?,?)", [(kind, i) for i in ids if i in catalog])
-    con.commit()
+    targets = set(ids)
+    if targets.difference(catalog):
+        raise ValueError("unknown catalog ID")
+    with con:
+        con.execute("DELETE FROM allowed WHERE kind=?", (kind,))
+        con.executemany("INSERT INTO allowed VALUES(?,?)", [(kind, i) for i in sorted(targets)])
+
 
 
 # ---------- tasks and approvals ----------
+@_serialized
 def add_approval(con, task_id, kind, target_id):
     """Raw insert. create_task is the normal path; tests use this to plant a protected file."""
     con.execute("INSERT OR IGNORE INTO approvals VALUES(?,?,?)", (task_id, kind, target_id))
     con.commit()
 
 
+@_serialized
 def create_task(con, owner, file_id=None, recipient_id=None):
     """Employee picks from allowed lists only. Approvals come from the user, never the assistant."""
-    if role_of(con, owner) is None:
-        raise PermissionError("unknown user")
-    if file_id and file_id not in allowed_ids(con, "file"):
-        raise PermissionError(f"file {file_id} not in allowed list")
-    if recipient_id and recipient_id not in allowed_ids(con, "recipient"):
-        raise PermissionError(f"recipient {recipient_id} not in allowed list")
-    tid = con.execute("INSERT INTO tasks(owner) VALUES(?)", (owner,)).lastrowid
-    if file_id:
-        add_approval(con, tid, "file", file_id)
-    if recipient_id:
-        add_approval(con, tid, "recipient", recipient_id)
-    con.commit()
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        if role_of(con, owner) is None:
+            raise PermissionError("unknown user")
+        if file_id and file_id not in allowed_ids(con, "file"):
+            raise PermissionError(f"file {file_id} not in allowed list")
+        if recipient_id and recipient_id not in allowed_ids(con, "recipient"):
+            raise PermissionError(f"recipient {recipient_id} not in allowed list")
+        tid = con.execute("INSERT INTO tasks(owner) VALUES(?)", (owner,)).lastrowid
+        if file_id:
+            con.execute("INSERT INTO approvals VALUES(?,?,?)", (tid, "file", file_id))
+        if recipient_id:
+            con.execute("INSERT INTO approvals VALUES(?,?,?)", (tid, "recipient", recipient_id))
     return tid
 
 
+@_serialized
 def revoke_approval(con, actor, task_id, kind, target_id):
     t = get_task(con, task_id)
     if t is None or (t["owner"] != actor and role_of(con, actor) != "Admin"):
@@ -116,33 +155,39 @@ def revoke_approval(con, actor, task_id, kind, target_id):
     con.commit()
 
 
+@_serialized
 def get_task(con, task_id):
     return con.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
 
 
+@_serialized
 def tasks_for(con, user):
     q = "SELECT * FROM tasks" if role_of(con, user) == "Admin" else "SELECT * FROM tasks WHERE owner=?"
     args = () if role_of(con, user) == "Admin" else (user,)
     return [dict(r) for r in con.execute(q + " ORDER BY id DESC", args)]
 
 
+@_serialized
 def is_approved(con, task_id, kind, target_id):
     return con.execute("SELECT 1 FROM approvals WHERE task_id=? AND kind=? AND target_id=?",
                        (task_id, kind, target_id)).fetchone() is not None
 
 
+@_serialized
 def approved_ids(con, task_id, kind):
     return [r["target_id"] for r in con.execute(
         "SELECT target_id FROM approvals WHERE task_id=? AND kind=?", (task_id, kind))]
 
 
 # ---------- audit (ids + decision only: no document text, no email bodies) ----------
+@_serialized
 def log_audit(con, task_id, tool, target, allowed, reason):
     con.execute("INSERT INTO audit(ts,task_id,tool,target,decision,reason) VALUES(?,?,?,?,?,?)",
                 (time.time(), task_id, tool, target, "ALLOW" if allowed else "BLOCK", reason))
     con.commit()
 
 
+@_serialized
 def audit_rows(con, user=None, limit=100):
     """user=None -> everything (internal). Otherwise Employees see only rows for their own tasks; Admin sees all."""
     if user is None or role_of(con, user) == "Admin":
