@@ -6,6 +6,14 @@ from dataclasses import dataclass, field, asdict
 
 TOOLS = ("read_file", "send_email")
 
+# The only argument names each tool accepts. Anything else is rejected as BAD_ARGS
+# (the assistant must not smuggle in paths, raw addresses, cc/bcc, or other extras).
+ALLOWED_ARGS = {
+    "read_file":  {"file_id"},
+    "send_email": {"recipient_id", "body"},
+}
+MAX_TARGET_LOG = 64   # unknown ids are model-supplied text: cap what we echo into decisions / audit
+
 # Server-assigned IDs. The assistant never sends paths or raw email addresses.
 # protected=True files are blocked even if they appear in an approval.
 FILES = {
