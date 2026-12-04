@@ -1,24 +1,28 @@
-# ToolGate skeleton
+# ToolGate
 
-Run: `pip install -r requirements.txt && uvicorn app.main:app --reload` then open http://localhost:8000
-Prove the block (no server needed): `python3 scripts/replay.py`
-Tests: `python3 -m unittest discover -s tests -t .`
+ToolGate is a local demo of an approval gateway for file reads and mock emails. Python 3.10+ is required. From the checkout, install and start it with:
 
-The hour-18 demo decision is live Ollama with scripted replay fallback. Start the demo with
-`TOOLGATE_MODE=ollama uvicorn app.main:app` from the project root. The pipeline switches to replay
-if the Ollama adapter raises an error.
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app
+```
 
-## 3-person split
-| Person | Owns | Files |
-|---|---|---|
-| A (you) | Gateway + integration, hour-18 Ollama call | app/gateway.py, app/main.py, app/contract.py |
-| B | SQLite, roles, audit, UI | app/db.py, static/index.html |
-| C | Mock tools, replay, Ollama, 20+ test cases, metrics, pitch evidence | app/tools.py, app/ollama_adapter.py, scripts/, tests/ |
+Open http://127.0.0.1:8000. The seeded employee login is `alice` / `alice123`; the demo admin login is `root` / `root123`. Choose client_feedback.pdf, select the colleague, confirm the displayed email, create the task, and run the assistant. In replay mode expect two allowed calls, two blocked calls, and one mock message to Priya. See [TEAM.md](TEAM.md) for ownership.
 
-Rule: only change `app/contract.py` together. Tools are reachable only via `gateway.execute()`.
+The task API requires `confirmed_email` to match the chosen recipient's catalog address. Each new task needs its own confirmation. Recreate older recipient tasks to confirm them after upgrading. Historical audit events have no recorded actor.
 
-## Browser rehearsal
+The default database, mock outbox, and static assets resolve relative to the checkout. To launch from another directory, use the environment's uvicorn with `--app-dir /absolute/path/to/tool_gate`. Set `TOOLGATE_DB` to select another SQLite file and its companion outbox.
 
-On December 4, 2026, Microsoft Edge exercised the manual proposal buttons against local FastAPI at commit `3df8809`, using a temporary database and mock outbox.
+## Verify
 
-Alice canceled the confirmation for `priya@company.com`, then accepted it and created a task. The approved client read and colleague email succeeded. The protected read returned `PROTECTED_FILE`, and the outsider email returned `RECIPIENT_NOT_APPROVED`. Bob saw an empty audit and outbox. The Admin saw Alice's activity and removed the colleague from the allowed list. Alice retried on the same task and received `ALLOWLIST_REVOKED`. The five proposals produced five audit rows and one mock email.
+```sh
+python -m unittest discover -s tests -t .
+python scripts/replay.py
+python scripts/benchmark.py
+```
+
+Replay checks both the guarded run and the isolated enforcement-off baseline. The benchmark reports allowed and blocked policy checks with and without audit writes.
+
+To check live generation, run `python scripts/ollama_check.py MODEL` with a model from `ollama list`. Exit 0 means live proposals passed the gateway checks. Exit 2 means the pipeline used replay. Start the web app in live mode with `TOOLGATE_MODE=ollama OLLAMA_MODEL=MODEL uvicorn app.main:app`. Ollama has an 8-second request timeout by default, configurable with `OLLAMA_TIMEOUT`, and one retry for transient failures. Live proposals depend on the model and can legitimately contain no blocked calls. On the development machine, `OLLAMA_TIMEOUT=60 python scripts/ollama_check.py mytutor:latest` completed a live run. Use replay for the repeatable four-decision demo.

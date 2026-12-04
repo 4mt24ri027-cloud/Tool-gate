@@ -18,6 +18,14 @@ class Sink:
         self.outbox = []           # [{"task_id","to","body"}]
         self.outbox_file = outbox_file
 
+    def load_outbox(self, path):
+        self.outbox_file = path
+        try:
+            with open(path, encoding="utf-8") as stream:
+                self.outbox[:] = [json.loads(line) for line in stream if line.strip()]
+        except FileNotFoundError:
+            self.outbox.clear()
+
     def reset(self):
         self.invocations.clear()
         self.outbox.clear()
@@ -45,13 +53,10 @@ class Sink:
             return None
         self.invocations.append({"tool": "send_email", "target": rid, "task_id": task_id})
         msg = {"task_id": task_id, "to": RECIPIENTS[rid], "body": body}
-        self.outbox.append(msg)
         if self.outbox_file:
-            try:
-                with open(self.outbox_file, "a") as f:
-                    f.write(json.dumps(msg) + "\n")
-            except OSError:
-                pass
+            with open(self.outbox_file, "a", encoding="utf-8") as f:
+                f.write(json.dumps(msg) + "\n")
+        self.outbox.append(msg)
         return "sent"
 
 

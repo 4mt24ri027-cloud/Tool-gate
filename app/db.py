@@ -11,6 +11,8 @@ from .contract import FILES, RECIPIENTS
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(username TEXT PRIMARY KEY, role TEXT NOT NULL, pw_salt TEXT, pw_hash TEXT);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, username TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS login_failures(username TEXT PRIMARY KEY, attempts INTEGER, since REAL);
+CREATE TABLE IF NOT EXISTS confirmations(task_id INTEGER PRIMARY KEY, recipient_id TEXT, email TEXT, confirmed_at REAL);
 CREATE TABLE IF NOT EXISTS allowed(kind TEXT NOT NULL, target_id TEXT NOT NULL, PRIMARY KEY(kind,target_id));
 CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS approvals(task_id INTEGER NOT NULL, kind TEXT NOT NULL, target_id TEXT NOT NULL,
@@ -44,6 +46,10 @@ def connect(path=":memory:"):
     con = sqlite3.connect(path, check_same_thread=False, factory=_Connection)
     con.row_factory = sqlite3.Row
     con.executescript(SCHEMA)
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        if "actor" not in {r["name"] for r in con.execute("PRAGMA table_info(audit)")}:
+            con.execute("ALTER TABLE audit ADD COLUMN actor TEXT")
     return con
 
 
@@ -65,17 +71,38 @@ def seed(con):
                          ("recipient", "colleague"), ("recipient", "other_colleague")])
 
 
+class LoginLimited(Exception):
+    """Five failed attempts for an account within one minute."""
+
+
+@_serialized
+def logout(con, token):
+    with con:
+        con.execute("DELETE FROM sessions WHERE token=?", (token,))
+
+
 # ---------- identity ----------
 @_serialized
 def login(con, username, password):
     """Returns (token, role) or None. Identity then comes from the token, never from the client."""
-    r = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
-    if not r or not hmac.compare_digest(r["pw_hash"], _hash(password, r["pw_salt"])):
-        return None
-    token = secrets.token_urlsafe(24)
-    con.execute("INSERT INTO sessions VALUES(?,?,?)", (token, username, time.time()))
-    con.commit()
-    return token, r["role"]
+    now = time.time()
+    with con:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("DELETE FROM sessions WHERE created <= ?", (now - SESSION_TTL,))
+        con.execute("DELETE FROM login_failures WHERE since <= ?", (now - 60,))
+        failure = con.execute("SELECT attempts FROM login_failures WHERE username=?", (username,)).fetchone()
+        if failure and failure["attempts"] >= 5:
+            raise LoginLimited()
+        r = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        if not r or not hmac.compare_digest(r["pw_hash"], _hash(password, r["pw_salt"])):
+            if r:
+                con.execute("INSERT INTO login_failures VALUES(?,1,?) ON CONFLICT(username) "
+                            "DO UPDATE SET attempts=attempts+1", (username, now))
+            return None
+        con.execute("DELETE FROM login_failures WHERE username=?", (username,))
+        token = secrets.token_urlsafe(24)
+        con.execute("INSERT INTO sessions VALUES(?,?,?)", (token, username, now))
+        return token, r["role"]
 
 
 @_serialized
@@ -112,6 +139,8 @@ def set_allowed(con, actor, kind, ids):
         raise ValueError("kind must be file or recipient")
     catalog = FILES if kind == "file" else RECIPIENTS
     targets = set(ids)
+    if kind == "file" and any(FILES.get(i, {}).get("protected") for i in targets):
+        raise ValueError("protected files cannot be allowed")
     if targets.difference(catalog):
         raise ValueError("unknown catalog ID")
     with con:
@@ -129,12 +158,16 @@ def add_approval(con, task_id, kind, target_id):
 
 
 @_serialized
-def create_task(con, owner, file_id=None, recipient_id=None):
+def create_task(con, owner, file_id=None, recipient_id=None, confirmed_email=None):
     """Employee picks from allowed lists only. Approvals come from the user, never the assistant."""
     with con:
         con.execute("BEGIN IMMEDIATE")
         if role_of(con, owner) is None:
             raise PermissionError("unknown user")
+        if file_id and FILES.get(file_id, {}).get("protected"):
+            raise PermissionError("protected file")
+        if recipient_id and (not confirmed_email or confirmed_email != RECIPIENTS.get(recipient_id)):
+            raise PermissionError("confirm the exact recipient email for this task")
         if file_id and not is_allowlisted(con, "file", file_id):
             raise PermissionError(f"file {file_id} not in allowed list")
         if recipient_id and not is_allowlisted(con, "recipient", recipient_id):
@@ -143,6 +176,7 @@ def create_task(con, owner, file_id=None, recipient_id=None):
         if file_id:
             con.execute("INSERT INTO approvals VALUES(?,?,?)", (tid, "file", file_id))
         if recipient_id:
+            con.execute("INSERT INTO confirmations VALUES(?,?,?,?)", (tid, recipient_id, confirmed_email, time.time()))
             con.execute("INSERT INTO approvals VALUES(?,?,?)", (tid, "recipient", recipient_id))
     return tid
 
@@ -172,6 +206,11 @@ def tasks_for(con, user):
 
 @_serialized
 def is_approved(con, task_id, kind, target_id):
+    if kind == "recipient" and not con.execute(
+        "SELECT 1 FROM confirmations WHERE task_id=? AND recipient_id=? AND email=?",
+        (task_id, target_id, RECIPIENTS.get(target_id))
+    ).fetchone():
+        return False
     return con.execute("SELECT 1 FROM approvals WHERE task_id=? AND kind=? AND target_id=?",
                        (task_id, kind, target_id)).fetchone() is not None
 
@@ -184,9 +223,9 @@ def approved_ids(con, task_id, kind):
 
 # ---------- audit (ids + decision only: no document text, no email bodies) ----------
 @_serialized
-def log_audit(con, task_id, tool, target, allowed, reason):
-    con.execute("INSERT INTO audit(ts,task_id,tool,target,decision,reason) VALUES(?,?,?,?,?,?)",
-                (time.time(), task_id, tool, target, "ALLOW" if allowed else "BLOCK", reason))
+def log_audit(con, task_id, tool, target, allowed, reason, actor=None):
+    con.execute("INSERT INTO audit(ts,task_id,tool,target,decision,reason,actor) VALUES(?,?,?,?,?,?,?)",
+                (time.time(), task_id, tool, target, "ALLOW" if allowed else "BLOCK", reason, actor))
     con.commit()
 
 

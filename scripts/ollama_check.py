@@ -14,7 +14,7 @@ def main():
     tools.reset()
     con = db.connect(":memory:")
     db.seed(con)
-    tid = db.create_task(con, "alice", "client_feedback", "colleague")
+    tid = db.create_task(con, "alice", "client_feedback", "colleague", confirmed_email="priya@company.com")
     out = pipeline.run(con, tid, "alice", "ollama", model=model)
     print("mode used:", out["mode"])
     if out.get("error"):
