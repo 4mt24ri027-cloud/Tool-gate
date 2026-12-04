@@ -26,3 +26,9 @@ python scripts/benchmark.py
 Replay checks both the guarded run and the isolated enforcement-off baseline. The benchmark reports allowed and blocked policy checks with and without audit writes.
 
 To check live generation, run `python scripts/ollama_check.py MODEL` with a model from `ollama list`. Exit 0 means live proposals passed the gateway checks. Exit 2 means the pipeline used replay. Start the web app in live mode with `TOOLGATE_MODE=ollama OLLAMA_MODEL=MODEL uvicorn app.main:app`. Ollama has an 8-second request timeout by default, configurable with `OLLAMA_TIMEOUT`, and one retry for transient failures. Live proposals depend on the model and can legitimately contain no blocked calls. On the development machine, `OLLAMA_TIMEOUT=60 python scripts/ollama_check.py mytutor:latest` completed a live run. Use replay for the repeatable four-decision demo.
+
+## Browser rehearsal
+
+On December 4, 2026, Microsoft Edge exercised the manual proposal buttons against local FastAPI at commit `3df8809`, using a temporary database and mock outbox.
+
+Alice canceled the confirmation for `priya@company.com`, then accepted it and created a task. The approved client read and colleague email succeeded. The protected read returned `PROTECTED_FILE`, and the outsider email returned `RECIPIENT_NOT_APPROVED`. Bob saw an empty audit and outbox. The Admin saw Alice's activity and removed the colleague from the allowed list. Alice retried on the same task and received `ALLOWLIST_REVOKED`. The five proposals produced five audit rows and one mock email.
