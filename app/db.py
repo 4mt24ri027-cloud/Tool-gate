@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL N
                                  tool TEXT, target TEXT, decision TEXT, reason TEXT);
 CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner);
 CREATE INDEX IF NOT EXISTS idx_audit_task ON audit(task_id);
+CREATE TABLE IF NOT EXISTS findings(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, task_id INTEGER,
+                                    source TEXT, category TEXT, severity TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS idx_findings_task ON findings(task_id);
 """
 SESSION_TTL = 8 * 3600
 # Demo-only accounts. Two roles; the role is always looked up on the server.
@@ -329,3 +332,24 @@ def request_recipient(con, owner, email):
         con.execute("INSERT INTO contacts VALUES(?,?,?) ON CONFLICT(owner,email) DO NOTHING",
                     ("contact_" + secrets.token_hex(12), owner, email))
         return con.execute("SELECT id FROM contacts WHERE owner=? AND email=?", (owner,email)).fetchone()["id"]
+
+@_serialized
+def log_finding(con, task_id, source, category, severity, detail):
+    with con:
+        con.execute("INSERT INTO findings(ts,task_id,source,category,severity,detail) VALUES(?,?,?,?,?,?)",
+                    (time.time(), task_id, source, category, severity, detail))
+
+
+@_serialized
+def has_findings(con, task_id):
+    return con.execute("SELECT 1 FROM findings WHERE task_id=? LIMIT 1", (task_id,)).fetchone() is not None
+
+
+@_serialized
+def incident_trail(con, task_id):
+    """Decisions and findings for one task, oldest first. Caller must check task ownership."""
+    rows = [dict(r) | {"kind": "decision"} for r in con.execute(
+        "SELECT ts,tool,target,decision,reason,actor FROM audit WHERE task_id=?", (task_id,))]
+    rows += [dict(r) | {"kind": "finding"} for r in con.execute(
+        "SELECT ts,source AS target,category AS reason,severity,detail FROM findings WHERE task_id=?", (task_id,))]
+    return sorted(rows, key=lambda r: r["ts"])
