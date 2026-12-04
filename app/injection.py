@@ -33,16 +33,23 @@ def inspect(text):
 
 
 def hidden_pdf_text(data):
-    """True if a PDF content stream uses invisible text (render mode 3), white fill or sub-2pt fonts.
-    A warning heuristic only: white fills are also used for legitimate backgrounds."""
+    """True if a PDF uses invisible text (render mode 3), white fill or sub-2pt fonts.
+    Scans the raw bytes and every decoded content stream. A warning heuristic only:
+    white fills are also used for legitimate backgrounds."""
+    patterns = (
+        rb"(?<![\w.])3\s+Tr(?![\w])",                       # invisible text render mode
+        rb"(?<![\w.])1\s+1\s+1\s+rg(?![\w])",               # white fill (RGB)
+        rb"(?<![\w.])1\s+g(?![\w])",                        # white fill (gray)
+        rb"/F\d+\s+(?:0?\.\d+|[01])\s+Tf(?![\w.])",         # font size below 2pt
+    )
+    chunks = [bytes(data)]
     try:
         from pypdf import PdfReader
-        for page in PdfReader(io.BytesIO(data)).pages[:25]:
+        reader = PdfReader(io.BytesIO(bytes(data)))
+        for page in list(reader.pages)[:25]:
             contents = page.get_contents()
-            stream = contents.get_data() if contents else b""
-            if (re.search(rb"\b3\s+Tr\b", stream) or re.search(rb"\b1\s+1\s+1\s+rg\b|\b1\s+g\b", stream)
-                    or re.search(rb"/F\d+\s+(?:0?\.\d+|[01])\s+Tf", stream)):
-                return True
+            if contents:
+                chunks.append(contents.get_data())
     except Exception:
-        return False
-    return False
+        pass                                                # raw-byte scan still runs
+    return any(re.search(p, chunk) for chunk in chunks for p in patterns)
