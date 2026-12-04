@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS approvals(task_id INTEGER NOT NULL, kind TEXT NOT NUL
                                      PRIMARY KEY(task_id,kind,target_id));
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, task_id INTEGER,
                                  tool TEXT, target TEXT, decision TEXT, reason TEXT);
+CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner);
 CREATE INDEX IF NOT EXISTS idx_audit_task ON audit(task_id);
 """
 SESSION_TTL = 8 * 3600
@@ -134,9 +135,9 @@ def create_task(con, owner, file_id=None, recipient_id=None):
         con.execute("BEGIN IMMEDIATE")
         if role_of(con, owner) is None:
             raise PermissionError("unknown user")
-        if file_id and file_id not in allowed_ids(con, "file"):
+        if file_id and not is_allowlisted(con, "file", file_id):
             raise PermissionError(f"file {file_id} not in allowed list")
-        if recipient_id and recipient_id not in allowed_ids(con, "recipient"):
+        if recipient_id and not is_allowlisted(con, "recipient", recipient_id):
             raise PermissionError(f"recipient {recipient_id} not in allowed list")
         tid = con.execute("INSERT INTO tasks(owner) VALUES(?)", (owner,)).lastrowid
         if file_id:
@@ -162,9 +163,11 @@ def get_task(con, task_id):
 
 @_serialized
 def tasks_for(con, user):
-    q = "SELECT * FROM tasks" if role_of(con, user) == "Admin" else "SELECT * FROM tasks WHERE owner=?"
-    args = () if role_of(con, user) == "Admin" else (user,)
-    return [dict(r) for r in con.execute(q + " ORDER BY id DESC", args)]
+    if role_of(con, user) == "Admin":
+        rows = con.execute("SELECT * FROM tasks ORDER BY id DESC")
+    else:
+        rows = con.execute("SELECT * FROM tasks WHERE owner=? ORDER BY id DESC", (user,))
+    return [dict(row) for row in rows]
 
 
 @_serialized
