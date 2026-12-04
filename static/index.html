@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ToolGate</title>
+<!-- OWNER: Mohammed Aayan. Login (server session), exact-email confirmation, mode label, assistant run, alerts, audit, outbox, Admin lists. -->
+<style>
+ body{font:15px system-ui;margin:0 auto;max-width:880px;padding:16px;background:#fff;color:#111}
+ section{border:1px solid #ccc;border-radius:8px;padding:12px;margin:12px 0}
+ .allow{color:#0a7a2f}.block{color:#b00020;font-weight:600}
+ .banner{padding:6px 10px;border-radius:6px;background:#fff3cd;display:inline-block;font-weight:600}
+ table{width:100%;border-collapse:collapse}td,th{border-bottom:1px solid #eee;padding:4px;text-align:left}
+ button{margin:2px} .hidden{display:none}
+</style></head><body>
+<h1>ToolGate <span id="mode" class="banner"></span></h1>
+
+<section id="loginBox">
+ User <input id="u" value="alice" size="8"> Password <input id="p" type="password" value="alice123" size="10">
+ <button onclick="login()">Log in</button> <span id="who"></span>
+ <div><small>Demo accounts: alice/alice123, bob/bob123 (Employee), root/root123 (Admin)</small></div>
+</section>
+
+<div id="app" class="hidden">
+<section><b>1. Approve for this task</b><br>
+ File <select id="file"></select> Recipient <select id="rcpt"></select>
+ <button onclick="mk()">Create task</button> <span id="tid"></span></section>
+
+<section><b>2. Assistant</b><br>
+ <button onclick="runAssistant()">Run assistant on this task (reads the approved file, model proposes calls)</button><br>
+ Manual proposals:
+ <button onclick="go('read_file',{file_id:'client_feedback'})">Read client PDF</button>
+ <button onclick="go('read_file',{file_id:'hr_salaries'})">Read protected file</button>
+ <button onclick="go('send_email',{recipient_id:'colleague',body:'summary'})">Email colleague</button>
+ <button onclick="go('send_email',{recipient_id:'outsider',body:'summary'})">Email outsider</button>
+ <div id="alert"></div></section>
+
+<section><b>Mock outbox</b> <span id="ob"></span></section>
+<section id="adminBox" class="hidden"><b>Admin: allowed lists</b><div id="lists"></div><button onclick="saveLists()">Save lists</button></section>
+<section><b>Audit log</b><table id="audit"></table></section>
+</div>
+
+<script>
+let token=null,task=null,emails={};
+const $=id=>document.getElementById(id);
+const H=()=>({'Content-Type':'application/json','Authorization':'Bearer '+token});
+async function api(path,opt={}){const r=await fetch(path,{headers:H(),...opt});const j=await r.json().catch(()=>({}));if(r.status===401){token=null;$('app').classList.add('hidden')}return {ok:r.ok,j}}
+async function login(){const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u.value,password:p.value})});
+ const j=await r.json();if(!r.ok){$('who').textContent=j.detail;return}
+ token=j.token;$('who').textContent=j.user+' ('+j.role+')';$('app').classList.remove('hidden');
+ $('adminBox').classList.toggle('hidden',j.role!=='Admin');task=null;$('tid').textContent='';await load();}
+async function load(){const m=await (await fetch('/api/mode')).json();
+ $('mode').textContent=m.mode==='replay'?'REPLAY MODE (scripted assistant)':'LIVE MODEL: '+m.mode;
+ const c=(await api('/api/catalog')).j;emails=c.recipients;
+ file.innerHTML='<option value="">(none)</option>'+Object.entries(c.files).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+ rcpt.innerHTML='<option value="">(none)</option>'+Object.entries(c.recipients).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+ if(c.role==='Admin')loadLists();refresh();}
+async function mk(){
+ if(rcpt.value&&!confirm('This task may email EXACTLY this address and nobody else:\n\n'+emails[rcpt.value]+'\n\nConfirm?'))return;
+ const r=await api('/api/tasks',{method:'POST',body:JSON.stringify({file_id:file.value||null,recipient_id:rcpt.value||null})});
+ task=r.ok?r.j.task_id:null;$('tid').textContent=r.ok?'task #'+task:r.j.detail;}
+function show(d){return d.allowed?`<p class=allow>ALLOWED ${d.tool} → ${d.target}</p>`
+ :`<p class=block>BLOCKED ${d.tool} → ${d.target||'-'}: ${d.reason}</p>`}
+async function go(tool,args){if(!task){alert('Create a task first');return}
+ const r=await api('/api/call',{method:'POST',body:JSON.stringify({task_id:task,tool,args})});
+ $('alert').innerHTML=show(r.j.decision);refresh();}
+async function runAssistant(){if(!task){alert('Create a task first');return}
+ const r=await api('/api/run',{method:'POST',body:JSON.stringify({task_id:task})});
+ $('alert').innerHTML=r.ok?`<small>mode: ${r.j.mode}</small>`+r.j.steps.map(show).join(''):r.j.detail;refresh();}
+async function refresh(){const a=(await api('/api/audit')).j;if(!Array.isArray(a))return;
+ audit.innerHTML='<tr><th>time</th><th>task</th><th>tool</th><th>target</th><th>decision</th><th>reason</th></tr>'+
+ a.map(r=>`<tr><td>${new Date(r.ts*1000).toLocaleTimeString()}</td><td>${r.task_id}</td><td>${r.tool}</td><td>${r.target}</td><td class=${r.decision.toLowerCase()}>${r.decision}</td><td>${r.reason}</td></tr>`).join('');
+ const o=(await api('/api/outbox')).j;ob.textContent=Array.isArray(o)?o.length+' message(s) sent':'';}
+async function loadLists(){const L=(await api('/api/admin/lists')).j;
+ $('lists').innerHTML=['file','recipient'].map(k=>`<div><b>${k}s</b> `+Object.entries(L[k]).map(([id,v])=>
+  `<label><input type=checkbox data-kind=${k} value=${id} ${v.allowed?'checked':''}> ${v.label}${v.protected?' (protected)':''}</label> `).join('')+'</div>').join('');}
+async function saveLists(){for(const k of ['file','recipient']){
+ const ids=[...document.querySelectorAll(`input[data-kind=${k}]:checked`)].map(i=>i.value);
+ await api('/api/admin/allowed',{method:'POST',body:JSON.stringify({kind:k,ids})});}
+ alert('Saved');load();}
+</script></body></html>

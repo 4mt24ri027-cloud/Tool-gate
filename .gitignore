@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Runtime data (each person gets their own)
+data/*.db
+data/*.jsonl
+
+# PyCharm
+.idea/
+
+# OS
+.DS_Store
