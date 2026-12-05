@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ToolGate</title>
-<link rel="stylesheet" href="/workspace.css?v=setup3"></head><body>
+<link rel="stylesheet" href="/workspace.css?v=gate4"></head><body>
 <section id="login" class="hero">
   <div class="mast"><div class="brand"><i class="mark" aria-hidden="true"></i>ToolGate</div><span class="connection" role="status">Checking Ollama…</span></div>
   <div class="hero-inner">
@@ -39,7 +39,7 @@
   <div id="workspaceUpload"></div>
   <div class="gate-panel">
     <div class="panel-heading"><h2>Live gate flow</h2><span class="monitor-label">Task monitor</span></div>
-    <ol id="gateFlow"><li>Document</li><li>Assistant</li><li>ToolGate</li><li>Tools</li></ol>
+    <ol id="gateFlow"><li>Document selected</li><li class="gate">ToolGate permissions</li><li>Assistant</li><li class="gate">ToolGate decision</li><li>Tool execution</li></ol>
     <p id="gateState" role="status">Waiting for a task</p>
   </div>
   <div class="grid"><section class="panel chat">
@@ -147,4 +147,4 @@
   <div class="row"><button id="threatClose" class="secondary">Dismiss</button><button id="threatTrail">View attack trail</button></div>
 </dialog>
 
-<script src="/workspace.js?v=setup3"></script></body></html>
+<script src="/workspace.js?v=gate4"></script></body></html>

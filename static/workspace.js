@@ -307,7 +307,8 @@ async function sendMessage(event) {
   S.taskId = null;
   $("alert").className = "hidden";
   clearFlow();
-  $("gateState").textContent = "Approving task permissions…";
+  highlightFlow(1);
+  $("gateState").textContent = "Checking task permissions…";
   try {
     const task = await request(API.tasks, {file_id:file, recipient_id:recipient?.id, confirmed_email:recipient && $("emailConfirm").value.trim(), review_email:true});
     if (session !== S.token) return;
@@ -315,6 +316,7 @@ async function sendMessage(event) {
     startStream();
     showMessage("You", prompt);
     $("brief").value = "";
+    highlightFlow(2);
     $("gateState").textContent = "Assistant is considering your request…";
     await refreshReviews();
     const result = await request(API.run, {task_id:S.taskId, mode, model, share_with_google:google, prompt:prompt+"\nSelected document ID: "+file}, headers);
@@ -511,8 +513,8 @@ $("addContact").onclick = async () => {
 let poll, flowTimer, lastEvent = 0;
 const flowQueue = [];
 const stages = {
-  MODEL_REQUESTED_TOOL: [1,"Proposed"], TOOL_ALLOWED: [2,"Allowed"], TOOL_BLOCKED: [2,"Blocked"],
-  APPROVAL_REQUIRED: [2,"Review"], TOOL_EXECUTED: [3,"Executed"], TOOL_FAILED: [3,"Failed"]
+  MODEL_REQUESTED_TOOL: [2,"Proposed"], TOOL_ALLOWED: [3,"Allowed"], TOOL_BLOCKED: [3,"Blocked"],
+  APPROVAL_REQUIRED: [3,"Review"], TOOL_EXECUTED: [4,"Executed"], TOOL_FAILED: [4,"Failed"]
 };
 function clearFlow() {
   clearTimeout(flowTimer); flowTimer = null; flowQueue.length = 0; lastEvent = 0;
@@ -521,12 +523,15 @@ function clearFlow() {
   $("expiry").textContent = "One hour after approval";
   $("gateState").textContent = "Waiting for a task";
 }
+function highlightFlow(index) {
+  [...$("gateFlow").children].forEach((n,i) => n.classList.toggle("active",i===index));
+}
 function showNextEvent() {
   const e = flowQueue.shift();
   if (!e) {flowTimer = null; return;}
   const [index,state] = stages[e.event];
   $("gateFlow").dataset.state = state;
-  [...$("gateFlow").children].forEach((n,i) => n.classList.toggle("active",i===index));
+  highlightFlow(index);
   $("gateState").textContent = e.tool+" · "+state;
   flowTimer = setTimeout(showNextEvent,450);
 }

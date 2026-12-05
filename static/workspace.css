@@ -60,7 +60,7 @@ dialog::backdrop{background:rgba(13,31,23,.55)}dialog ul{padding-left:20px;margi
 #gateFlow li{position:relative;flex:1;text-align:center;padding:8px 0;border:1px solid #617d6c;border-radius:6px;background:#193628;font-size:14px;font-weight:600}
 #gateFlow li+li{margin-left:4%}
 #gateFlow li+li::before{content:"→";position:absolute;right:100%;width:18%;color:#98c7ac}
-#gateFlow li:nth-child(3){border-color:#68c891;color:#a4eabf}
+#gateFlow li.gate{border-color:#68c891;color:#a4eabf}
 #gateFlow li.active{background:#c0efd1;color:#133d24}
 #gateFlow[data-state=Blocked] li.active,#gateFlow[data-state=Failed] li.active{background:#ffd1c5;color:#782f1c}
 #gateFlow[data-state=Review] li.active{background:#f8dea1;color:#583c05}
