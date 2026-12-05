@@ -41,6 +41,11 @@ class Postgres:
 
 class Supabase:
     def __init__(self):
+        required = ("SUPABASE_URL", "SUPABASE_PUBLISHABLE_KEY",
+                    "SUPABASE_SERVICE_ROLE_KEY", "SUPABASE_DB_URL")
+        missing = [name for name in required if not os.environ.get(name, "").strip()]
+        if missing:
+            raise ValueError("Missing Supabase settings: " + ", ".join(missing))
         self.url = os.environ["SUPABASE_URL"].rstrip("/")
         if not self.url.startswith("https://"):
             raise ValueError("SUPABASE_URL requires HTTPS")

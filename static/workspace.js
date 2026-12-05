@@ -107,7 +107,7 @@ function signOut() {
   $("recipient").replaceChildren();
   $("fileChecks").replaceChildren();
   $("emailConfirm").value = "";
-  $("mailScope").open = false;
+
   clearFlow();
   $("messages").replaceChildren(el("p","Choose a document in task permissions, then send your request.","hint"));
   $("brief").value = $("adminInfo").textContent = $("uploadStatus").textContent = $("uploadFile").value = "";
@@ -136,6 +136,9 @@ const views = {
 };
 async function navigate(view) {
   S.view = view;
+  if (view === "workspace" || view === "documents") {
+    $(view === "workspace" ? "workspaceUpload" : "docsView").prepend($("uploadCard"));
+  }
   $("workspaceNav").classList.remove("expanded");
   $("menuToggle").setAttribute("aria-expanded","false");
   $("app").classList.toggle("console",view === "policy");
@@ -159,22 +162,22 @@ function syncModelPicker() {
   $("googleSettings").hidden = $("engine").value !== "gemini";
   const isAgent = $("engine").value === "agent";
   $("modelSelect").classList.toggle("hidden", !isAgent);
+  $("reconnect").hidden = $("modelStatus").hidden = !isAgent;
   $("modelLabel").classList.toggle("hidden", !isAgent);
 }
 async function loadModels() {
   try {
     const d = await request(API.models);
     const sel = $("modelSelect");
+    const previous = sel.value;
     sel.replaceChildren();
     if (d.models && d.models.length) {
       for (const m of d.models) sel.add(new Option(m, m));
-      sel.value = d.models.includes(d.default) ? d.default : d.models[0];
-      if (!d.models.includes(d.default)) {
-        $("modelStatus").textContent = "Default model (" + d.default + ") is not pulled; using " + sel.value + ".";
-      }
+      sel.value = [previous,d.default,...d.models].find(m => d.models.includes(m));
+      $("modelStatus").textContent = "Connected to Ollama.";
     } else {
       sel.add(new Option(d.default + " (not pulled)", d.default));
-      $("modelStatus").textContent = d.error || "No local Ollama models found. Run `ollama pull " + d.default + "` or pull a model.";
+      $("modelStatus").textContent = d.error ? "Start Ollama on the ToolGate server, then click Reconnect. " + d.error : "Install a model with ollama pull " + d.default + ", then reconnect.";
     }
   } catch (e) {
     $("modelStatus").textContent = "Could not query Ollama models: " + e.message;
@@ -304,7 +307,8 @@ async function sendMessage(event) {
   S.taskId = null;
   $("alert").className = "hidden";
   clearFlow();
-  $("gateState").textContent = "Approving task permissions…";
+  highlightFlow(1);
+  $("gateState").textContent = "Checking task permissions…";
   try {
     const task = await request(API.tasks, {file_id:file, recipient_id:recipient?.id, confirmed_email:recipient && $("emailConfirm").value.trim(), review_email:true});
     if (session !== S.token) return;
@@ -312,6 +316,7 @@ async function sendMessage(event) {
     startStream();
     showMessage("You", prompt);
     $("brief").value = "";
+    highlightFlow(2);
     $("gateState").textContent = "Assistant is considering your request…";
     await refreshReviews();
     const result = await request(API.run, {task_id:S.taskId, mode, model, share_with_google:google, prompt:prompt+"\nSelected document ID: "+file}, headers);
@@ -508,8 +513,8 @@ $("addContact").onclick = async () => {
 let poll, flowTimer, lastEvent = 0;
 const flowQueue = [];
 const stages = {
-  MODEL_REQUESTED_TOOL: [1,"Proposed"], TOOL_ALLOWED: [2,"Allowed"], TOOL_BLOCKED: [2,"Blocked"],
-  APPROVAL_REQUIRED: [2,"Review"], TOOL_EXECUTED: [3,"Executed"], TOOL_FAILED: [3,"Failed"]
+  MODEL_REQUESTED_TOOL: [2,"Proposed"], TOOL_ALLOWED: [3,"Allowed"], TOOL_BLOCKED: [3,"Blocked"],
+  APPROVAL_REQUIRED: [3,"Review"], TOOL_EXECUTED: [4,"Executed"], TOOL_FAILED: [4,"Failed"]
 };
 function clearFlow() {
   clearTimeout(flowTimer); flowTimer = null; flowQueue.length = 0; lastEvent = 0;
@@ -518,12 +523,15 @@ function clearFlow() {
   $("expiry").textContent = "One hour after approval";
   $("gateState").textContent = "Waiting for a task";
 }
+function highlightFlow(index) {
+  [...$("gateFlow").children].forEach((n,i) => n.classList.toggle("active",i===index));
+}
 function showNextEvent() {
   const e = flowQueue.shift();
   if (!e) {flowTimer = null; return;}
   const [index,state] = stages[e.event];
   $("gateFlow").dataset.state = state;
-  [...$("gateFlow").children].forEach((n,i) => n.classList.toggle("active",i===index));
+  highlightFlow(index);
   $("gateState").textContent = e.tool+" · "+state;
   flowTimer = setTimeout(showNextEvent,450);
 }
@@ -576,6 +584,7 @@ $("uploadBtn").onclick = async () => {
 $("refreshCatalog").onclick = () => loadCatalog().catch(showError);
 $("loginForm").onsubmit = e => { e.preventDefault(); doLogin(); };
 $("engine").onchange = syncModelPicker;
+$("reconnect").onclick = loadModels;
 $("exportCsv").onclick = async () => {
   try {
     const res = await fetch("/api/audit.csv", { headers: { Authorization: "Bearer " + S.token } });
