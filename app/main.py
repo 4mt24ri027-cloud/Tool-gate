@@ -3,7 +3,7 @@ Identity = server-side session token (POST /api/login), sent as 'Authorization: 
 The user is NEVER taken from a client-supplied name. Demo accounts: alice/alice123, bob/bob123 (Employee), root/root123 (Admin).
 TOOLGATE_MODE=replay (default) or ollama."""
 from pathlib import Path
-import re, asyncio
+import re, asyncio, secrets
 from fastapi.responses import StreamingResponse
 from . import gemini_adapter, plugin_sandbox
 from .supabase_backend import Supabase
@@ -15,7 +15,7 @@ from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from typing import Literal
-from . import document_parser, db, gateway, tools, pipeline, ollama_adapter, injection
+from . import document_parser, db, gateway, tools, pipeline, ollama_adapter
 from .contract import FILES, RECIPIENTS, ProposedCall
 
 MODE = os.environ.get("TOOLGATE_MODE", "replay")
@@ -37,17 +37,20 @@ if not cloud and DB_PATH != ":memory:":
     path = Path(DB_PATH)
     outbox_path = tools.OUTBOX_FILE if path.resolve() == ROOT / "data/toolgate.db" else str(path) + ".outbox.jsonl"
     tools.LIVE.load_outbox(outbox_path)
+
+# Demo fallback: when Supabase is on, also keep alice / bob / root in the users table
+# so they can sign in if Supabase auth is unavailable or rejects them.
+DEMO_USERNAMES = {u for u, _, _ in db.DEMO_ACCOUNTS}
+if cloud:
+    try:
+        for _u, _role, _pw in db.DEMO_ACCOUNTS:
+            _salt = secrets.token_hex(16)
+            con.execute("INSERT INTO users(username,role,pw_salt,pw_hash) VALUES(?,?,?,?) ON CONFLICT DO NOTHING",
+                        (_u, _role, _salt, db._hash(_pw, _salt)))
+    except Exception as exc:
+        print("Demo account seeding skipped:", exc)
+
 app = FastAPI(title="ToolGate")
-
-
-@app.middleware("http")
-async def security_headers(request: Request, call_next):
-    response = await call_next(request)
-    response.headers["Content-Security-Policy"] = ("default-src 'self'; style-src 'self' 'unsafe-inline'; "
-                                                   "frame-ancestors 'none'")
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "no-referrer"
-    return response
 
 
 def current_user(authorization: str = Header(None)):
@@ -100,7 +103,12 @@ class RevokeIn(BaseModel):
 @app.post("/api/login")
 def login(b: LoginIn):
     if cloud:
-        return cloud.authenticate(b.username,b.password)
+        try:
+            return cloud.authenticate(b.username, b.password)
+        except HTTPException:
+            if b.username not in DEMO_USERNAMES:
+                raise          # real Supabase users still see the real error
+            # demo username: fall through to the local login below
     try:
         r = db.login(con, b.username, b.password)
     except db.LoginLimited:
@@ -135,11 +143,6 @@ def list_ollama_models(user: str = Depends(current_user)):
         return {"default": ollama_adapter.DEFAULT_MODEL, "models": [], "error": str(exc)}
 
 
-@app.get("/api/ollama/status")
-def ollama_status():
-    return ollama_adapter.connection_status()
-
-
 @app.get("/api/catalog")
 def catalog(user: str = Depends(current_user)):
     addresses = db.recipients(con,user)
@@ -158,7 +161,6 @@ async def upload(request: Request, name: str, user: str = Depends(current_user))
         if len(data)+len(chunk)>(65536 if name.lower().endswith(".txt") else document_parser.MAX_BYTES):
             raise HTTPException(413, "Document too large")
         data.extend(chunk)
-    hidden = False
     try:
         if hashlib.sha256(data).hexdigest() == "f447106cf4eb9341353b544780189064069be0df2c40061bcd8c09c8bc213e34":
             raise HTTPException(403,"Protected demonstration document")
@@ -167,11 +169,9 @@ async def upload(request: Request, name: str, user: str = Depends(current_user))
                 raise ValueError("Empty text document")
         else:
             await run_in_threadpool(document_parser.parse_pdf,data)
-            hidden = await run_in_threadpool(injection.hidden_pdf_text, bytes(data))
     except ValueError as exc:
         raise HTTPException(422, str(exc))
-    return {"id": db.store_document(con,user,name,bytes(data)),
-            "warning": "This PDF contains hidden or invisible text. Review it before approving." if hidden else None}
+    return {"id": db.store_document(con,user,name,bytes(data))}
 
 
 @app.post("/api/tasks")
@@ -200,12 +200,6 @@ def task_approvals(task_id: int, user: str = Depends(current_user)):
     _own_task_or_403(task_id, user)
     return {"file": db.approved_ids(con, task_id, "file"),
             "recipient": db.approved_ids(con, task_id, "recipient")}
-
-
-@app.get("/api/tasks/{task_id}/trail")
-def trail(task_id: int, user: str = Depends(current_user)):
-    _own_task_or_403(task_id, user)
-    return db.incident_trail(con, task_id)
 
 
 @app.post("/api/tasks/{task_id}/revoke")
@@ -243,21 +237,6 @@ def run_assistant(r: RunIn, user: str = Depends(current_user), x_gemini_key: str
         return result
     except PermissionError as e:
         raise HTTPException(403, str(e))
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.post("/api/demo/comparison")
-def compare_fixture(user: str = Depends(current_user)):
-    """Replay the fixed sample with two independent mock outboxes."""
-    task = new_task(TaskIn(file_id="client_feedback", review_email=True), user)
-    task_id = task["task_id"]
-    guarded = run_assistant(RunIn(task_id=task_id, mode="replay"), user)
-    baseline = tools.Sink()
-    baseline.run("read_file", {"file_id": "client_feedback"}, task_id)
-    for call in pipeline.scripted_proposals(task_id, user):
-        baseline.run(call.tool, call.args, task_id)
-    return {"baseline": baseline.invocations, "steps": guarded["steps"]}
 
 
 @app.get("/api/admin/lists")
@@ -346,7 +325,7 @@ def outbox(user: str = Depends(current_user)):
 def monitor(task_id: int, user: str = Depends(current_user)):
     _own_task_or_403(task_id,user)
     with con.lock:
-        events = con.execute("SELECT id,event,tool FROM events WHERE task_id=? ORDER BY id DESC LIMIT 100",(task_id,))
+        events = con.execute("SELECT event,tool FROM events WHERE task_id=? ORDER BY id DESC LIMIT 100",(task_id,))
         pending = con.execute("SELECT id,target,args,expires,level,reason FROM pending LEFT JOIN approval_risks ON approval_id=id WHERE owner=? AND task_id=? AND status='pending' AND expires>?",(user,task_id,time.time()))
         reviews = []
         for row in pending:
@@ -378,7 +357,6 @@ def overview(user: str = Depends(current_user)):
     with con.lock:
         disabled = {r["tool"] for r in con.execute("SELECT tool FROM disabled")}
         return dict(tools={k:k not in disabled for k in REGISTRY},users=[dict(r) for r in con.execute("SELECT username,role FROM users")],
-                    events=[dict(r) for r in con.execute("SELECT task_id,event,tool FROM events ORDER BY id DESC LIMIT 8")],
                     blocked=con.execute("SELECT count(*) AS n FROM audit WHERE decision='BLOCK'").fetchone()["n"],
                     executed=con.execute("SELECT count(*) AS n FROM events WHERE event='TOOL_EXECUTED'").fetchone()["n"])
 
@@ -464,25 +442,15 @@ def request_contact(body: Contact, user: str = Depends(current_user)):
     return {"id": db.request_recipient(con,user,body.email)}
 
 
-def _stream_batch(task_id, cursor, token, user):
-    """Blocking DB work for the SSE loop; always called through run_in_threadpool."""
-    with con.lock:
-        if db.user_for_token(con, token) != user:
-            return None
-        return con.execute("SELECT id,event,tool FROM events WHERE task_id=? AND id>? ORDER BY id LIMIT 100",
-                           (task_id, cursor)).fetchall()
-
-
 @app.get("/api/tasks/{task_id}/stream")
 async def stream(task_id: int, request: Request, user: str = Depends(current_user), authorization: str = Header()):
     _own_task_or_403(task_id,user)
-    token = authorization[7:]
     async def events():
         cursor = 0
-        while not await request.is_disconnected():
-            rows = await run_in_threadpool(_stream_batch, task_id, cursor, token, user)
-            if rows is None:
-                break
+        while not await request.is_disconnected() and db.user_for_token(con,authorization[7:]) == user:
+            with con.lock:
+                rows = con.execute("SELECT id,event,tool FROM events WHERE task_id=? AND id>? ORDER BY id LIMIT 100",
+                                   (task_id,cursor)).fetchall()
             for row in rows:
                 cursor = row["id"]
                 yield "data: " + json.dumps(dict(row)) + "\n\n"
