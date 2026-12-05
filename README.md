@@ -200,7 +200,7 @@ By default everything is local. To use Supabase for sign-in, database and privat
 
 ---
 
-## Glossary
+## Glossary.
 
 | Term | Meaning |
 | --- | --- |
