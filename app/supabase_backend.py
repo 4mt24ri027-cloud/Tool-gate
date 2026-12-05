@@ -60,11 +60,9 @@ class Supabase:
                                   json={"email": email, "password": password}, timeout=12)
         except httpx.RequestError:
             raise HTTPException(503, "Cannot reach Supabase Auth.") from None
-        if not response.is_success:
-            # Temporary debug line: shows up in Vercel logs. Remove once login works.
-            print("SUPABASE AUTH ERROR:", response.status_code)
-            raise HTTPException(429 if response.status_code == 429 else 400 if signup else 401,
-                                "Account request failed. Check your email, password and confirmation status.")
+        return {"token": token, "role": role, "user": data["user"]["email"]}
+
+    def object(self, method, path, data=None):
         data = response.json()
         if signup:
             return {"confirmation_required": not bool(data.get("access_token"))}
