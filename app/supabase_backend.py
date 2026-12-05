@@ -74,6 +74,9 @@ class Supabase:
             self.db.execute("INSERT INTO sessions VALUES(?,?,?)", (token, user_id, time.time()))
             role = self.db.execute("SELECT role FROM users WHERE username=?", (user_id,)).fetchone()["role"]
         return {"token": token, "role": role, "user": data["user"]["email"]}
+        if not response.is_success:
+    print("SUPABASE AUTH ERROR:", response.status_code, response.text)   # temporary
+    raise HTTPException(...)
 
     def object(self, method, path, data=None):
         headers = {"apikey": self.secret, "Content-Type": "application/octet-stream"}
