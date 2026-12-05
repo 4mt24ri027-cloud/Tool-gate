@@ -61,6 +61,8 @@ class Supabase:
         except httpx.RequestError:
             raise HTTPException(503, "Cannot reach Supabase Auth.") from None
         if not response.is_success:
+            # Temporary debug line: shows up in Vercel logs. Remove once login works.
+            print("SUPABASE AUTH ERROR:", response.status_code)
             raise HTTPException(429 if response.status_code == 429 else 400 if signup else 401,
                                 "Account request failed. Check your email, password and confirmation status.")
         data = response.json()
@@ -70,13 +72,10 @@ class Supabase:
         token = secrets.token_urlsafe(32)
         with self.db.lock, self.db:
             self.db.execute("INSERT INTO users(username,role) VALUES(?, 'Employee') ON CONFLICT DO NOTHING", (user_id,))
-            self.db.execute("DELETE FROM sessions WHERE created <= ?", (time.time()-28800,))
+            self.db.execute("DELETE FROM sessions WHERE created <= ?", (time.time() - 28800,))
             self.db.execute("INSERT INTO sessions VALUES(?,?,?)", (token, user_id, time.time()))
             role = self.db.execute("SELECT role FROM users WHERE username=?", (user_id,)).fetchone()["role"]
         return {"token": token, "role": role, "user": data["user"]["email"]}
-        if not response.is_success:
-    print("SUPABASE AUTH ERROR:", response.status_code, response.text)   # temporary
-    raise HTTPException(...)
 
     def object(self, method, path, data=None):
         headers = {"apikey": self.secret, "Content-Type": "application/octet-stream"}
