@@ -72,6 +72,24 @@ By default, SQLite stores task and document data in `data/toolgate.db`. The loca
 3. In the FastAPI run configuration set `TOOLGATE_BACKEND=supabase`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (server secret), and `SUPABASE_DB_URL` (TLS direct or session pooler URI with database password).
 4. Restart FastAPI, register with an email, confirm it, and sign in. Promote your first admin in SQL Editor with `UPDATE toolgate.users SET role='Admin' WHERE username='<your Auth user UUID>'`. That account can approve uploaded documents and requested recipients.
 
+For local setup in PowerShell, open a terminal in the project folder and run:
+
+```powershell
+if (!(Test-Path .env.local)) { Copy-Item .env.example .env.local }
+notepad .env.local
+```
+
+Use the project URL and publishable key from the Supabase dashboard. Put the server secret key (or legacy service role key) in `SUPABASE_SERVICE_ROLE_KEY`. For `SUPABASE_DB_URL`, copy the **Session pooler** URI from **Connect**, substitute your database password, and URL-encode any reserved characters in the password. Keep this file on your machine.
+
+With uv installed, launch the checkout and verify the running backend:
+
+```powershell
+uv run --no-project --with-requirements requirements.txt --env-file .env.local uvicorn app.main:app --port 8013
+```
+
+Open http://127.0.0.1:8013/api/config and check for `"cloud_auth":true`. In a second tab, open http://127.0.0.1:8013, create an account and sign in after confirming the email. Upload a small text file. Verify the user under Authentication and the new object in Storage → toolgate-private. Configure the Supabase Auth Site URL to match this local address during local testing.
+
+
 
 ## Verify the claims
 
