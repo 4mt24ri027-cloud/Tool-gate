@@ -76,10 +76,13 @@ async function doLogin() {
   try {
     const credentials = {username:$("u").value.trim(),password:$("p").value};
     if (registering) {
-      if ((!cloudAuth && !/^[a-zA-Z0-9_-]{1,40}$/.test(credentials.username)) ||
-          credentials.password.length < 10 || credentials.password.length > 128) {
-        throw Error("Check the username and password requirements below the buttons.");
+      if (cloudAuth && !credentials.username) throw Error("Enter your email address.");
+      if (!cloudAuth && !/^[a-zA-Z0-9_-]{1,40}$/.test(credentials.username)) {
+        throw Error("Choose a username of 1 to 40 letters, numbers, underscores or hyphens.");
       }
+      const length = Array.from(credentials.password).length;
+      if (length < 10) throw Error("Your password is too short. Use at least 10 characters.");
+      if (length > 128) throw Error("Your password is too long. Use at most 128 characters.");
       const signup = await request({method:"POST",url:"/api/register"}, credentials);
       setAuthMode(false);
       $("authHint").textContent = signup.confirmation_required ? "Check your email to confirm your account, then sign in." : "Account created. Enter your password to sign in.";
