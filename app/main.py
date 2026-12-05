@@ -20,10 +20,8 @@ from .contract import FILES, RECIPIENTS, ProposedCall
 
 MODE = os.environ.get("TOOLGATE_MODE", "replay")
 ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = os.environ.get(
-    "TOOLGATE_DB",
-    "/tmp/toolgate.db" if os.environ.get("VERCEL") else str(ROOT / "data" / "toolgate.db"),
-)
+DEFAULT_DB = "/tmp/toolgate.db" if os.environ.get("VERCEL") else str(ROOT / "data" / "toolgate.db")
+DB_PATH = os.environ.get("TOOLGATE_DB", DEFAULT_DB)
 cloud = Supabase() if os.getenv("TOOLGATE_BACKEND") == "supabase" else None
 if cloud:
     con = cloud.db
