@@ -65,7 +65,13 @@ The live agent can use tool results to choose its next action, up to five model 
 | [HTTP API](app/main.py) and [workspace UI](static/workspace.js) | Login, uploads, comparison, event streams and admin views |
 | [Labeled cases](tests/labeled_cases.py) and [sample documents](documents/) | Repeatable policy checks and live-model rehearsal inputs |
 
-By default, SQLite stores task and document data in `data/toolgate.db`. The local mock outbox persists separately in `data/outbox.jsonl`. The optional Supabase backend supports Auth, Postgres and private object storage. Its current migration contains Python statements before the final SQL commit and needs repair before hosted setup. Use SQLite for the walkthrough. [Supabase migration](supabase/migrations/001_toolgate.sql)
+By default, SQLite stores task and document data in `data/toolgate.db`. The local mock outbox persists separately in `data/outbox.jsonl`. The optional Supabase backend supports Auth, Postgres and private object storage. To enable hosted accounts and uploads:
+
+1. Create a Supabase project, enable Email under Authentication providers, and configure the email confirmation redirect URL for your local app.
+2. Run [the migration](supabase/migrations/001_toolgate.sql) in the SQL Editor. It creates the private bucket and application tables.
+3. In the FastAPI run configuration set `TOOLGATE_BACKEND=supabase`, `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (server secret), and `SUPABASE_DB_URL` (TLS direct or session pooler URI with database password).
+4. Restart FastAPI, register with an email, confirm it, and sign in. Promote your first admin in SQL Editor with `UPDATE toolgate.users SET role='Admin' WHERE username='<your Auth user UUID>'`. That account can approve uploaded documents and requested recipients.
+
 
 ## Verify the claims
 

@@ -111,3 +111,7 @@ dialog::backdrop{background:rgba(13,31,23,.55)}dialog ul{padding-left:20px;margi
 #adminCard{padding:22px;border:1px solid var(--line);border-radius:14px;margin-top:18px}
 @media(max-width:1050px){.comparison .panel-heading{align-items:start;flex-direction:column}.send-row{align-items:start;flex-wrap:wrap}}
 @media(max-width:720px){#taskView .grid,.comparison,.console-grid{grid-template-columns:1fr}.demo-source{align-items:start;flex-direction:column}.gate-panel,.panel:not(.chat){padding:16px}#gateFlow li{font-size:12px}#gateFlow li+li{margin-left:4%}.metrics{gap:10px}.metrics>div{padding:14px}.chat #composer,.chat .panel-heading,#messages{padding:16px}.content header{gap:8px}}
+
+#workspaceUpload .card{border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:18px}
+.setup-section{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+.setup-section h3{margin:0 0 12px}.setup-section button{margin-top:8px}

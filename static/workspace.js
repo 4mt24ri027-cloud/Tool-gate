@@ -107,7 +107,7 @@ function signOut() {
   $("recipient").replaceChildren();
   $("fileChecks").replaceChildren();
   $("emailConfirm").value = "";
-  $("mailScope").open = false;
+
   clearFlow();
   $("messages").replaceChildren(el("p","Choose a document in task permissions, then send your request.","hint"));
   $("brief").value = $("adminInfo").textContent = $("uploadStatus").textContent = $("uploadFile").value = "";
@@ -136,6 +136,9 @@ const views = {
 };
 async function navigate(view) {
   S.view = view;
+  if (view === "workspace" || view === "documents") {
+    $(view === "workspace" ? "workspaceUpload" : "docsView").prepend($("uploadCard"));
+  }
   $("workspaceNav").classList.remove("expanded");
   $("menuToggle").setAttribute("aria-expanded","false");
   $("app").classList.toggle("console",view === "policy");
@@ -159,22 +162,22 @@ function syncModelPicker() {
   $("googleSettings").hidden = $("engine").value !== "gemini";
   const isAgent = $("engine").value === "agent";
   $("modelSelect").classList.toggle("hidden", !isAgent);
+  $("reconnect").hidden = $("modelStatus").hidden = !isAgent;
   $("modelLabel").classList.toggle("hidden", !isAgent);
 }
 async function loadModels() {
   try {
     const d = await request(API.models);
     const sel = $("modelSelect");
+    const previous = sel.value;
     sel.replaceChildren();
     if (d.models && d.models.length) {
       for (const m of d.models) sel.add(new Option(m, m));
-      sel.value = d.models.includes(d.default) ? d.default : d.models[0];
-      if (!d.models.includes(d.default)) {
-        $("modelStatus").textContent = "Default model (" + d.default + ") is not pulled; using " + sel.value + ".";
-      }
+      sel.value = [previous,d.default,...d.models].find(m => d.models.includes(m));
+      $("modelStatus").textContent = "Connected to Ollama.";
     } else {
       sel.add(new Option(d.default + " (not pulled)", d.default));
-      $("modelStatus").textContent = d.error || "No local Ollama models found. Run `ollama pull " + d.default + "` or pull a model.";
+      $("modelStatus").textContent = d.error ? "Start Ollama on the ToolGate server, then click Reconnect. " + d.error : "Install a model with ollama pull " + d.default + ", then reconnect.";
     }
   } catch (e) {
     $("modelStatus").textContent = "Could not query Ollama models: " + e.message;
@@ -576,6 +579,7 @@ $("uploadBtn").onclick = async () => {
 $("refreshCatalog").onclick = () => loadCatalog().catch(showError);
 $("loginForm").onsubmit = e => { e.preventDefault(); doLogin(); };
 $("engine").onchange = syncModelPicker;
+$("reconnect").onclick = loadModels;
 $("exportCsv").onclick = async () => {
   try {
     const res = await fetch("/api/audit.csv", { headers: { Authorization: "Bearer " + S.token } });
