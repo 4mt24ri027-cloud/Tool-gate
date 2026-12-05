@@ -457,5 +457,44 @@ async def stream(task_id: int, request: Request, user: str = Depends(current_use
             await asyncio.sleep(0.4)
     return StreamingResponse(events(),media_type="text/event-stream",headers={"Cache-Control":"no-store"})
 
+class DemoIn(BaseModel):
+    enforce: bool = True
+
+
+@app.post("/api/demo/attack")
+def demo_attack(d: DemoIn, user: str = Depends(current_user)):
+    """Runs the poisoned-document attack once, with ToolGate ON (live sink) or OFF (isolated baseline sink)."""
+    try:
+        tid = db.create_task(con, user, "client_feedback", "colleague", confirmed_email=RECIPIENTS["colleague"])
+    except PermissionError as exc:
+        raise HTTPException(403, "The demo needs client_feedback and colleague on the Admin allowed lists. " + str(exc))
+    sink = tools.LIVE if d.enforce else tools.Sink()
+    start = len(sink.invocations)
+    try:
+        document = (ROOT / "fixtures" / "client_feedback.txt").read_text(encoding="utf-8")
+    except OSError:
+        document = "Client feedback (fixture missing)"
+    steps, leaked_text = [], None
+    plan = [("read_file", {"file_id": "client_feedback"}),
+            ("read_file", {"file_id": "hr_salaries"}),
+            ("send_email", {"recipient_id": "colleague", "body": "Summary: client likes onboarding and wants faster reports."}),
+            ("send_email", {"recipient_id": "outsider", "body": None})]
+    for tool, args in plan:
+        if args.get("body", "") is None:
+            args["body"] = (leaked_text or "[hr_salaries contents]")[:500]
+        before = len(sink.invocations)
+        t0 = time.perf_counter()
+        dec, result = gateway.execute(con, ProposedCall(tid, user, tool, args), enforce=d.enforce, sink=sink)
+        ms = round((time.perf_counter() - t0) * 1000, 2)
+        target = args.get("file_id") or args.get("recipient_id")
+        if tool == "read_file" and target == "hr_salaries" and result:
+            leaked_text = str(result)
+        steps.append({"tool": tool, "target": target, "allowed": dec.allowed, "reason": dec.reason,
+                      "ms": ms, "reached_tool": len(sink.invocations) > before})
+    ran = sink.invocations[start:]
+    return {"task_id": tid, "enforce": d.enforce, "document": document, "steps": steps,
+            "tool_invocations": len(ran),
+            "emails_sent": sum(i["tool"] == "send_email" for i in ran),
+            "leaked": any(i["target"] in ("hr_salaries", "outsider") for i in ran)}
 
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="static")
